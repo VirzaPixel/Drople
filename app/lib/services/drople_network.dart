@@ -25,7 +25,10 @@ class DropleNetwork {
 
   Future<void> start({String? name}) async {
     if (_started) return;
-    final resolved = name ?? await _detectDeviceName();
+    final custom = name?.trim();
+    final resolved = (custom == null || custom.isEmpty)
+        ? await _detectDeviceName()
+        : custom;
     _deviceName = resolved;
     try {
       _bindings.setDeviceName(resolved);
@@ -44,6 +47,8 @@ class DropleNetwork {
     _started = false;
     await DropleBackgroundService.stop();
   }
+
+  Future<String> systemDeviceName() => _detectDeviceName();
 
   Future<String> _detectDeviceName() async {
     try {

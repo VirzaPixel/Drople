@@ -9,6 +9,8 @@ class PeerEntry {
     this.fingerprint = '',
     this.code = '',
     this.platform = '',
+    this.paired = false,
+    this.connecting = false,
   });
 
   final String id;
@@ -20,6 +22,10 @@ class PeerEntry {
   final String fingerprint;
   final String code;
   final String platform;
+  /// Perangkat lain sudah menyetujui pairing.
+  final bool paired;
+  /// Permintaan pairing sedang menunggu persetujuan perangkat lain.
+  final bool connecting;
 
   factory PeerEntry.fromJson(Map<String, dynamic> json) {
     return PeerEntry(
@@ -36,6 +42,8 @@ class PeerEntry {
       fingerprint: json['fingerprint'] as String? ?? '',
       code: json['code'] as String? ?? '',
       platform: json['platform'] as String? ?? '',
+      paired: json['paired'] as bool? ?? false,
+      connecting: json['connecting'] as bool? ?? false,
     );
   }
 
@@ -50,6 +58,8 @@ class PeerEntry {
       'fingerprint': fingerprint,
       'code': code,
       'platform': platform,
+      'paired': paired,
+      'connecting': connecting,
     };
   }
 
@@ -63,7 +73,11 @@ class PeerEntry {
     return 'Perangkat tak dikenal';
   }
 
-  String get statusText => connected ? 'Terhubung' : 'Belum terhubung';
+  String get statusText {
+    if (connecting) return 'Menghubungkan...';
+    if (paired) return 'Terhubung';
+    return 'Belum terhubung';
+  }
 }
 
 /// Ringkasan diagnostik koneksi P2P (panel Wireless Debugging).

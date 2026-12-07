@@ -112,6 +112,8 @@ fn guard_snapshot_peers() -> Result<String> {
             .filter(|p| {
                 p.verified
                     && (p.connected
+                        || p.paired
+                        || p.connecting
                         || now.saturating_sub(p.last_seen) <= PEER_VISIBLE_WINDOW_MS)
             })
             .collect::<Vec<_>>(),

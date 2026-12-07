@@ -117,7 +117,7 @@ class _FilesScreenState extends State<FilesScreen> {
 
   Future<void> _sendPaths(List<String> paths) async {
     final l = context.l10n;
-    final peers = widget.network.listPeers().where((p) => p.connected).toList();
+    final peers = widget.network.listPeers().where((p) => p.paired).toList();
     if (peers.isEmpty) {
       _toast(l.t('files.connectFirst'));
       return;

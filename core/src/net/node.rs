@@ -42,6 +42,8 @@ const PENDING_OFFER_TTL: Duration = Duration::from_secs(110);
 const TRANSFER_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Batas waktu total sebuah transfer sebelum ditandai gagal.
 const TRANSFER_MAX_DURATION: Duration = Duration::from_secs(30 * 60);
+/// Batas waktu menunggu persetujuan pairing dari perangkat lain.
+const PAIRING_TIMEOUT: Duration = Duration::from_secs(30);
 /// Tenggang rekonsiliasi baris DB sebelum dianggap yatim dan digagalkan.
 const TRANSFER_RECONCILE_GRACE: Duration = Duration::from_secs(30);
 /// Jumlah maksimum percobaan ulang request yang gagal sebelum ditandai gagal.
@@ -65,6 +67,12 @@ pub struct PeerEntry {
     /// `true` hanya untuk perangkat Drople yang terverifikasi (identify/beacon).
     #[serde(default)]
     pub verified: bool,
+    /// `true` setelah perangkat lain menyetujui permintaan pairing.
+    #[serde(default)]
+    pub paired: bool,
+    /// `true` selama permintaan pairing keluar menunggu persetujuan.
+    #[serde(default)]
+    pub connecting: bool,
 }
 
 /// Permintaan transfer file yang menunggu persetujuan pengguna.
@@ -195,6 +203,7 @@ struct WireState {
     incoming: HashMap<String, IncomingTransfer>,
     pending_offers: HashMap<String, PendingOffer>,
     pairing_outbound: std::collections::HashSet<PeerId>,
+    pairing_started: HashMap<PeerId, Instant>,
     pairing_requests: HashMap<request_response::OutboundRequestId, PeerId>,
     pairing_inbound: HashMap<String, request_response::ResponseChannel<WireMessage>>,
     manually_disconnected: std::collections::HashSet<PeerId>,
@@ -441,6 +450,8 @@ async fn run(
                             // Hanya baris dengan nama yang pernah terverifikasi
                             // sebagai perangkat Drople yang dianggap valid.
                             verified: !peer.name.trim().is_empty(),
+                            paired: false,
+                            connecting: false,
                         });
                     if entry.name.trim().is_empty() {
                         entry.name = format!("Perangkat {}", pairing::short_code(&peer.id));
@@ -472,6 +483,7 @@ async fn run(
         tokio::select! {
             _ = watchdog.tick() => {
                 file_watchdog(&mut swarm, &mut wire, &db_conn, &shared);
+                pairing_watchdog(&mut swarm, &mut wire, &shared);
             }
             event = swarm.select_next_some() => {
                 handle_swarm_event(
@@ -524,42 +536,109 @@ async fn run(
                     }
                     Ok(NetworkCommand::RequestPairing { peer_id, addrs }) => {
                         if let Ok(peer) = peer_id.parse::<PeerId>() {
-                            wire.manually_disconnected.remove(&peer);
-                            if let Ok(mut state) = shared.lock() {
-                                state.rejected_peers.remove(&peer_id);
-                            }
-                            if swarm.is_connected(&peer) {
-                                send_pairing_request(&mut swarm, &mut wire, peer);
+                            let blocked = shared
+                                .lock()
+                                .map(|state| {
+                                    state
+                                        .peers
+                                        .iter()
+                                        .any(|(id, entry)| entry.paired && *id != peer_id)
+                                })
+                                .unwrap_or(false);
+                            if blocked {
+                                if let Ok(mut state) = shared.lock() {
+                                    state.pairing_notifications.push((peer_id.clone(), false));
+                                }
                             } else {
-                                wire.pairing_outbound.insert(peer);
-                                dial_peer(&mut swarm, &peer_id, &addrs, relay_addr.as_ref());
+                                wire.manually_disconnected.remove(&peer);
+                                if let Ok(mut state) = shared.lock() {
+                                    state.rejected_peers.remove(&peer_id);
+                                    if let Some(entry) = state.peers.get_mut(&peer_id) {
+                                        entry.connecting = true;
+                                        entry.paired = false;
+                                    }
+                                }
+                                wire.pairing_started.insert(peer, Instant::now());
+                                if swarm.is_connected(&peer) {
+                                    send_pairing_request(&mut swarm, &mut wire, peer);
+                                } else {
+                                    wire.pairing_outbound.insert(peer);
+                                    dial_peer(&mut swarm, &peer_id, &addrs, relay_addr.as_ref());
+                                }
                             }
                         }
                     }
                     Ok(NetworkCommand::DisconnectPeer(peer_id)) => {
                         if let Ok(peer) = peer_id.parse::<PeerId>() {
                             wire.manually_disconnected.insert(peer);
+                            wire.pairing_outbound.remove(&peer);
+                            wire.pairing_started.remove(&peer);
                             let _ = swarm.disconnect_peer_id(peer);
                             set_connected(&shared, &db_conn, &peer, false);
+                            if let Ok(mut state) = shared.lock() {
+                                state.pending_approvals.remove(&peer_id);
+                                if let Some(entry) = state.peers.get_mut(&peer_id) {
+                                    entry.connecting = false;
+                                    entry.paired = false;
+                                }
+                            }
+                            if let Some(channel) = wire.pairing_inbound.remove(&peer_id) {
+                                let _ = swarm.behaviour_mut().wire.send_response(
+                                    channel,
+                                    WireMessage::PairingResult { accepted: false },
+                                );
+                            }
                             fail_peer_transfers(&mut wire, &db_conn, &peer);
                         }
                     }
                     Ok(NetworkCommand::ApprovePeer(peer_id)) => {
-                        if let Ok(mut state) = shared.lock() {
-                            state.pending_approvals.remove(&peer_id);
-                            state.rejected_peers.remove(&peer_id);
-                        }
-                        if let Some(channel) = wire.pairing_inbound.remove(&peer_id) {
-                            let _ = swarm.behaviour_mut().wire.send_response(
-                                channel,
-                                WireMessage::PairingResult { accepted: true },
-                            );
+                        let blocked = shared
+                            .lock()
+                            .map(|state| {
+                                state
+                                    .peers
+                                    .iter()
+                                    .any(|(id, entry)| entry.paired && *id != peer_id)
+                            })
+                            .unwrap_or(false);
+                        if blocked {
+                            if let Ok(mut state) = shared.lock() {
+                                state.pending_approvals.remove(&peer_id);
+                                state.rejected_peers.insert(peer_id.clone());
+                            }
+                            if let Some(channel) = wire.pairing_inbound.remove(&peer_id) {
+                                let _ = swarm.behaviour_mut().wire.send_response(
+                                    channel,
+                                    WireMessage::PairingResult { accepted: false },
+                                );
+                            }
+                        } else {
+                            if let Ok(mut state) = shared.lock() {
+                                state.pending_approvals.remove(&peer_id);
+                                state.rejected_peers.remove(&peer_id);
+                            }
+                            if let Some(channel) = wire.pairing_inbound.remove(&peer_id) {
+                                if let Ok(mut state) = shared.lock() {
+                                    if let Some(entry) = state.peers.get_mut(&peer_id) {
+                                        entry.connecting = false;
+                                        entry.paired = true;
+                                    }
+                                }
+                                let _ = swarm.behaviour_mut().wire.send_response(
+                                    channel,
+                                    WireMessage::PairingResult { accepted: true },
+                                );
+                            }
                         }
                     }
                     Ok(NetworkCommand::RejectPeer(peer_id)) => {
                         if let Ok(mut state) = shared.lock() {
                             state.pending_approvals.remove(&peer_id);
                             state.rejected_peers.insert(peer_id.clone());
+                            if let Some(entry) = state.peers.get_mut(&peer_id) {
+                                entry.connecting = false;
+                                entry.paired = false;
+                            }
                         }
                         if let Some(channel) = wire.pairing_inbound.remove(&peer_id) {
                             let _ = swarm.behaviour_mut().wire.send_response(
@@ -707,6 +786,8 @@ fn upsert_peer(
             code: pairing::short_code(&id),
             platform: String::new(),
             verified: false,
+            paired: false,
+            connecting: false,
         });
         if let Some(n) = name {
             entry.name = n.to_string();
@@ -798,12 +879,33 @@ fn handle_swarm_event(
         } => {
             if num_established == 0 {
                 set_connected(shared, db_conn, &peer_id, false);
+                wire.pairing_started.remove(&peer_id);
+                let id = peer_id.to_string();
+                wire.pairing_inbound.remove(&id);
+                if let Ok(mut state) = shared.lock() {
+                    state.pending_approvals.remove(&id);
+                    if let Some(entry) = state.peers.get_mut(&id) {
+                        entry.connecting = false;
+                        entry.paired = false;
+                    }
+                }
             }
         }
         SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
             if let Some(peer_id) = peer_id {
                 if !swarm.is_connected(&peer_id) {
                     set_connected(shared, db_conn, &peer_id, false);
+                    wire.pairing_outbound.remove(&peer_id);
+                    if wire.pairing_started.remove(&peer_id).is_some() {
+                        let id = peer_id.to_string();
+                        if let Ok(mut state) = shared.lock() {
+                            if let Some(entry) = state.peers.get_mut(&id) {
+                                entry.connecting = false;
+                                entry.paired = false;
+                            }
+                            state.pairing_notifications.push((id, false));
+                        }
+                    }
                 }
             }
             let _ = error;
@@ -1423,6 +1525,33 @@ fn cancel_transfer(
 
 /// Pengawas transfer: menggagalkan transfer yang koneksinya hilang dan
 /// melanjutkan transfer yang macet saat peer masih terhubung.
+fn pairing_watchdog(
+    swarm: &mut Swarm<DropleBehaviour>,
+    wire: &mut WireState,
+    shared: &Arc<Mutex<SharedState>>,
+) {
+    let now = Instant::now();
+    let expired: Vec<PeerId> = wire
+        .pairing_started
+        .iter()
+        .filter(|(_, started)| now.duration_since(**started) >= PAIRING_TIMEOUT)
+        .map(|(peer, _)| *peer)
+        .collect();
+    for peer in expired {
+        wire.pairing_started.remove(&peer);
+        wire.pairing_outbound.remove(&peer);
+        let id = peer.to_string();
+        if let Ok(mut state) = shared.lock() {
+            if let Some(entry) = state.peers.get_mut(&id) {
+                entry.connecting = false;
+                entry.paired = false;
+            }
+            state.pairing_notifications.push((id, false));
+        }
+        let _ = swarm.disconnect_peer_id(peer);
+    }
+}
+
 fn file_watchdog(
     swarm: &mut Swarm<DropleBehaviour>,
     wire: &mut WireState,
@@ -1531,9 +1660,29 @@ fn handle_wire_event(
             } => {
                 if matches!(request, WireMessage::PairingRequest) {
                     let id = peer.to_string();
+                    let blocked = shared
+                        .lock()
+                        .map(|state| {
+                            state
+                                .peers
+                                .iter()
+                                .any(|(pid, entry)| entry.paired && *pid != id)
+                        })
+                        .unwrap_or(false);
+                    if blocked {
+                        let _ = swarm.behaviour_mut().wire.send_response(
+                            channel,
+                            WireMessage::PairingResult { accepted: false },
+                        );
+                        return;
+                    }
                     if let Ok(mut state) = shared.lock() {
                         state.pending_approvals.insert(id.clone(), id.clone());
                         state.rejected_peers.remove(&id);
+                        if let Some(entry) = state.peers.get_mut(&id) {
+                            entry.connecting = true;
+                            entry.paired = false;
+                        }
                     }
                     wire.pairing_inbound.insert(id, channel);
                     return;
@@ -1614,10 +1763,15 @@ fn handle_wire_response(
     match response {
         WireMessage::PairingResult { accepted } => {
             if let Some(peer) = wire.pairing_requests.remove(&request_id) {
-                if !accepted {
-                    if let Ok(mut state) = shared.lock() {
-                        state.pairing_notifications.push((peer.to_string(), false));
+                wire.pairing_started.remove(&peer);
+                if let Ok(mut state) = shared.lock() {
+                    if let Some(entry) = state.peers.get_mut(&peer.to_string()) {
+                        entry.connecting = false;
+                        entry.paired = accepted;
                     }
+                    state.pairing_notifications.push((peer.to_string(), accepted));
+                }
+                if !accepted {
                     let _ = swarm.disconnect_peer_id(peer);
                 }
             }

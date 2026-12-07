@@ -27,6 +27,7 @@ void main() {
         'name': 'Device-A',
         'last_seen': 1700000000000,
         'connected': true,
+        'paired': true,
         'latency_ms': 42,
         'addresses': ['/ip4/127.0.0.1/tcp/4001'],
         'fingerprint': 'A1B2 C3D4',
@@ -34,6 +35,8 @@ void main() {
       expect(peer.id, '12D3KooWtest');
       expect(peer.fingerprint, 'A1B2 C3D4');
       expect(peer.connected, isTrue);
+      expect(peer.paired, isTrue);
+      expect(peer.connecting, isFalse);
       expect(peer.statusText, 'Terhubung');
     });
 

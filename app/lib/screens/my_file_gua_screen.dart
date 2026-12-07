@@ -8,6 +8,7 @@ import 'package:open_filex/open_filex.dart';
 import '../l10n/l10n.dart';
 import '../services/my_file_gua.dart';
 import '../theme/app_theme.dart';
+import '../widgets/chat_doodle_background.dart';
 import '../widgets/ui.dart';
 
 class MyFileGuaScreen extends StatefulWidget {
@@ -29,10 +30,10 @@ class _MyFileGuaScreenState extends State<MyFileGuaScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    _load(scrollToBottom: true);
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool scrollToBottom = false}) async {
     try {
       final results = await Future.wait([
         MyFileGua.listFiles(),
@@ -46,9 +47,26 @@ class _MyFileGuaScreenState extends State<MyFileGuaScreen> {
         _unseenFiles = results[2] as int;
         _loading = false;
       });
+      if (scrollToBottom) _scrollToBottom(animate: false);
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  void _scrollToBottom({bool animate = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final target = _scrollController.position.maxScrollExtent;
+      if (animate) {
+        _scrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _scrollController.jumpTo(target);
+      }
+    });
   }
 
   Future<void> _addFiles() async {
@@ -59,7 +77,7 @@ class _MyFileGuaScreenState extends State<MyFileGuaScreen> {
       for (final file in added) {
         await MyFileGua.addAttachmentMessage(file.uri.pathSegments.last);
       }
-      await _load();
+      await _load(scrollToBottom: true);
       if (mounted) _toast(context.l10n.t('myfile.saved'));
     } catch (_) {
       if (mounted) _toast(context.l10n.t('myfile.failed'));
@@ -78,13 +96,8 @@ class _MyFileGuaScreenState extends State<MyFileGuaScreen> {
     _messageController.clear();
     await MyFileGua.addMessage(text);
     await _load();
-    if (_scrollController.hasClients) {
-      await _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeOut,
-      );
-    }
+    _scrollToBottom();
+    if (mounted) _messageFocus.requestFocus();
   }
 
   KeyEventResult _onMessageKey(FocusNode node, KeyEvent event) {
@@ -158,9 +171,13 @@ class _MyFileGuaScreenState extends State<MyFileGuaScreen> {
             child: Column(
               children: [
                 Expanded(
-                  child: _loading
-                      ? const Center(child: CircularProgressIndicator())
-                      : RefreshIndicator(
+                  child: Stack(
+                    children: [
+                      const Positioned.fill(child: ChatDoodleBackground()),
+                      if (_loading)
+                        const Center(child: CircularProgressIndicator())
+                      else
+                        RefreshIndicator(
                           onRefresh: _load,
                           child: ListView(
                             controller: _scrollController,
@@ -185,13 +202,63 @@ class _MyFileGuaScreenState extends State<MyFileGuaScreen> {
                                   ),
                                 )
                               else
-                                ..._messages.map(_messageBubble),
+                                ..._chatEntries(l),
                             ],
                           ),
                         ),
+                    ],
+                  ),
                 ),
                 _composer(l),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _chatEntries(L10n l) {
+    final entries = <Widget>[];
+    int? lastDay;
+    for (final message in _messages) {
+      final date = DateTime.fromMillisecondsSinceEpoch(
+        message.createdAt,
+      ).toLocal();
+      final day = DateTime(date.year, date.month, date.day);
+      final dayKey = day.millisecondsSinceEpoch;
+      if (dayKey != lastDay) {
+        entries.add(_dateSeparator(day, l));
+        lastDay = dayKey;
+      }
+      entries.add(_messageBubble(message));
+    }
+    return entries;
+  }
+
+  Widget _dateSeparator(DateTime day, L10n l) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final diff = today.difference(day).inDays;
+    final label = switch (diff) {
+      0 => l.t('myfile.today'),
+      1 => l.t('myfile.yesterday'),
+      _ => '${day.day}/${day.month}/${day.year}',
+    };
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 12),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceContainerHigh.withValues(alpha: 0.9),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: AppColors.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),

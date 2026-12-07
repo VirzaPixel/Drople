@@ -12,6 +12,7 @@ import '../models/peer.dart';
 import '../services/background_service.dart';
 import '../services/drople_file.dart';
 import '../services/drople_network.dart';
+import '../services/my_file_gua.dart';
 import '../theme/app_theme.dart';
 import '../widgets/qr_scanner_screen.dart';
 import '../widgets/ui.dart';
@@ -108,20 +109,46 @@ class _PeersScreenState extends State<PeersScreen> {
   bool _connecting = false;
   bool _codeOpen = false;
   final Set<String> _approvalDialogs = {};
+  final Map<String, BuildContext> _approvalContexts = {};
+  Set<String> _pendingApprovalIds = {};
+  MyFileGuaMessage? _lastChatMessage;
+  int _chatUnseenFiles = 0;
 
   @override
   void initState() {
     super.initState();
     _load(silent: false);
+    _loadChatPreview();
     _ticker = Timer.periodic(const Duration(seconds: 2), (_) => _load());
+  }
+
+  Future<void> _loadChatPreview() async {
+    try {
+      final results = await Future.wait([
+        MyFileGua.listMessages(),
+        MyFileGua.unseenFileCount(),
+      ]);
+      if (!mounted) return;
+      final messages = results[0] as List<MyFileGuaMessage>;
+      setState(() {
+        _lastChatMessage = messages.isEmpty ? null : messages.last;
+        _chatUnseenFiles = results[1] as int;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _openChat() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const MyFileGuaScreen()),
+    );
+    if (!mounted) return;
+    await _loadChatPreview();
   }
 
   void _load({bool silent = true}) {
     try {
       final peers = widget.network.listPeers();
       final code = widget.network.localShortCode();
-      final signature =
-          '$code|${peers.map((p) => '${p.id}:${p.connected}:${p.name}:${p.code}:${p.lastSeen}').join(',')}';
       if (!mounted) return;
       for (final notification in widget.network.takePairingNotifications()) {
         if (notification.accepted) continue;
@@ -130,6 +157,9 @@ class _PeersScreenState extends State<PeersScreen> {
         _toast(context.l10n.t('peers.pairRejected', {'device': device}));
       }
       _checkPairingRequests();
+      final approvalKey = (_pendingApprovalIds.toList()..sort()).join(',');
+      final signature =
+          '$code|${peers.map((p) => '${p.id}:${p.connected}:${p.paired}:${p.connecting}:${p.name}:${p.code}:${p.lastSeen}').join(',')}|$approvalKey';
       if (silent && signature == _lastSignature) return;
       _lastSignature = signature;
       if (!mounted) return;
@@ -142,7 +172,11 @@ class _PeersScreenState extends State<PeersScreen> {
 
   void _checkPairingRequests() {
     try {
-      for (final request in widget.network.pendingApprovals()) {
+      final requests = widget.network.pendingApprovals();
+      final ids = requests.map((request) => request.id).toSet();
+      _pendingApprovalIds = ids;
+      _syncApprovalDialogs(ids);
+      for (final request in requests) {
         if (_approvalDialogs.add(request.id)) {
           _showPairingRequest(request.id, request.name);
           break;
@@ -151,41 +185,65 @@ class _PeersScreenState extends State<PeersScreen> {
     } catch (_) {}
   }
 
+  void _syncApprovalDialogs(Set<String> pendingIds) {
+    _approvalDialogs.removeWhere((id) => !pendingIds.contains(id));
+    final stale = _approvalContexts.keys
+        .where((id) => !pendingIds.contains(id))
+        .toList(growable: false);
+    for (final id in stale) {
+      final ctx = _approvalContexts.remove(id);
+      if (ctx != null && ctx.mounted) Navigator.of(ctx).pop();
+    }
+  }
+
   Future<void> _showPairingRequest(String peerId, String name) async {
     final l = context.l10n;
     await Future<void>.delayed(Duration.zero);
     if (!mounted) return;
+    if (!_pendingApprovalIds.contains(peerId)) {
+      _approvalDialogs.remove(peerId);
+      _load(silent: false);
+      return;
+    }
     final accepted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.devices_rounded),
-        title: Text(l.t('peers.pairRequestTitle')),
-        content: Text(
-          l.t('peers.pairRequestMessage', {
-            'device': name.trim().isEmpty ? peerId : name,
-          }),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(l.t('peers.pairReject')),
+      builder: (ctx) {
+        _approvalContexts[peerId] = ctx;
+        return AlertDialog(
+          icon: const Icon(Icons.devices_rounded),
+          title: Text(l.t('peers.pairRequestTitle')),
+          content: Text(
+            l.t('peers.pairRequestMessage', {
+              'device': name.trim().isEmpty ? peerId : name,
+            }),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(l.t('peers.pairAccept')),
-          ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(l.t('peers.pairReject')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(l.t('peers.pairAccept')),
+            ),
+          ],
+        );
+      },
     );
+    _approvalContexts.remove(peerId);
+    _approvalDialogs.remove(peerId);
+    if (accepted == null) {
+      _load(silent: false);
+      return;
+    }
     try {
-      if (accepted == true) {
+      if (accepted) {
         widget.network.approvePairing(peerId);
       } else {
         widget.network.rejectPairing(peerId);
       }
     } catch (_) {}
-    _approvalDialogs.remove(peerId);
     _load(silent: false);
   }
 
@@ -357,6 +415,7 @@ class _PeersScreenState extends State<PeersScreen> {
     try {
       await widget.network.connectPairing(code);
       _toast(l.t('peers.toastSent'));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
       _load(silent: false);
     } on StateError catch (e) {
       final notFound = !isPayload && e.message.contains('kode 16');
@@ -463,6 +522,30 @@ class _PeersScreenState extends State<PeersScreen> {
   }
 
   Future<void> _connectPeer(PeerEntry peer) async {
+    if (peer.paired || peer.connecting) return;
+    final other = _peers
+        .where((p) => p.paired && p.id != peer.id)
+        .toList(growable: false);
+    if (other.isNotEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(ctx.l10n.t('peers.alreadyConnectedTitle')),
+          content: Text(
+            ctx.l10n.t('peers.alreadyConnectedMessage', {
+              'device': other.first.displayName,
+            }),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(MaterialLocalizations.of(ctx).okButtonLabel),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     if (peer.code.isNotEmpty) {
       await _connect(peer.code);
     } else {
@@ -470,11 +553,21 @@ class _PeersScreenState extends State<PeersScreen> {
     }
   }
 
+  void _cancelConnect(PeerEntry peer) {
+    try {
+      widget.network.disconnectPeer(peer.id);
+      _toast(context.l10n.t('peers.connectCancelled'));
+      _load(silent: false);
+    } catch (_) {
+      _toast(context.l10n.t('peers.disconnectFailed'));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l = context.l10n;
-    final connected = _peers.where((p) => p.connected).length;
+    final connected = _peers.where((p) => p.paired).length;
 
     return Scaffold(
       body: SafeArea(
@@ -486,7 +579,7 @@ class _PeersScreenState extends State<PeersScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
                 children: [
-                  _archiveCard(theme),
+                  _chatContactTile(theme),
                   const SizedBox(height: 18),
                   SectionHeader(
                     title: l.t('nav.devices'),
@@ -506,6 +599,7 @@ class _PeersScreenState extends State<PeersScreen> {
                   const SizedBox(height: 10),
                   _RadarCard(
                     peers: _peers,
+                    pendingApprovals: _pendingApprovalIds,
                     onRefresh: () => _load(silent: false),
                   ),
                   const SizedBox(height: 20),
@@ -537,50 +631,126 @@ class _PeersScreenState extends State<PeersScreen> {
     );
   }
 
-  Widget _archiveCard(ThemeData theme) {
+  Widget _chatContactTile(ThemeData theme) {
     final l = context.l10n;
+    final message = _lastChatMessage;
+    final preview = message == null
+        ? l.t('peers.archiveSubtitle')
+        : message.text.trim().isNotEmpty
+        ? message.text.trim().replaceAll(RegExp(r'\s+'), ' ')
+        : l.t('peers.chatAttachmentPreview', {
+            'file': message.attachmentName ?? '',
+          });
+    final time = message == null
+        ? ''
+        : formatRelative(message.createdAt, english: l.isEnglish);
+
     return Material(
-      color: AppColors.primary.withValues(alpha: 0.08),
-      borderRadius: BorderRadius.circular(20),
-      clipBehavior: Clip.antiAlias,
+      color: Colors.transparent,
       child: InkWell(
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(builder: (_) => const MyFileGuaScreen()),
-        ),
+        onTap: _openChat,
+        borderRadius: BorderRadius.circular(14),
         child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: AppColors.primary.withValues(alpha: 0.2)),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+          decoration: const BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: AppColors.surfaceContainerHigh),
+            ),
           ),
           child: Row(
             children: [
-              _IconTile(icon: Icons.inventory_2_outlined),
-              const SizedBox(width: 12),
+              Container(
+                width: 52,
+                height: 52,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF25D366), Color(0xFF075E54)],
+                  ),
+                ),
+                child: const Icon(
+                  Icons.chat_rounded,
+                  color: Colors.white,
+                  size: 26,
+                ),
+              ),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       l.t('peers.archiveTitle'),
-                      style: theme.textTheme.titleMedium,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      l.t('peers.archiveSubtitle'),
-                      style: theme.textTheme.bodySmall,
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        if (message?.attachmentName != null &&
+                            message!.text.trim().isEmpty) ...[
+                          const Icon(
+                            Icons.attach_file_rounded,
+                            size: 13,
+                            color: AppColors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 3),
+                        ],
+                        Expanded(
+                          child: Text(
+                            preview,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: AppColors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
-              TextButton.icon(
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const MyFileGuaScreen(),
-                  ),
-                ),
-                icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-                label: Text(l.t('peers.archiveOpen')),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (time.isNotEmpty)
+                    Text(
+                      time,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: AppColors.onSurfaceVariant,
+                      ),
+                    ),
+                  if (_chatUnseenFiles > 0) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      constraints: const BoxConstraints(minWidth: 20),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF25D366),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '$_chatUnseenFiles',
+                        textAlign: TextAlign.center,
+                        style: inter(
+                          10,
+                          weight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ],
           ),
@@ -875,11 +1045,22 @@ class _PeersScreenState extends State<PeersScreen> {
   Widget _peerCard(ThemeData theme, PeerEntry peer) {
     final l = context.l10n;
     final name = peer.displayName;
-    final isOnline = peer.connected;
-    final status = isOnline ? l.t('peers.connected') : peer.statusText;
-    final subtitle = isOnline
+    final isAwaitingApproval = _pendingApprovalIds.contains(peer.id);
+    final isConnecting = peer.connecting && !isAwaitingApproval;
+    final isPaired = peer.paired;
+    final isOnline = isPaired;
+    final status = isAwaitingApproval
+        ? l.t('peers.awaitingApproval')
+        : isConnecting
+        ? l.t('peers.connecting')
+        : isPaired
+        ? l.t('peers.connected')
+        : '';
+    final subtitle = isAwaitingApproval || isConnecting || isPaired
         ? '$status${peer.latencyMs != null ? ' · ${peer.latencyMs} ms' : ''}'
-        : '$status · ${l.t('peers.lastSeen', {'time': formatRelative(peer.lastSeen, english: l.isEnglish)})}';
+        : l.t('peers.lastSeen', {
+            'time': formatRelative(peer.lastSeen, english: l.isEnglish),
+          });
 
     return AppCard(
       padding: const EdgeInsets.all(12),
@@ -974,26 +1155,69 @@ class _PeersScreenState extends State<PeersScreen> {
           Row(
             children: [
               Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => isOnline ? _send(peer) : _connectPeer(peer),
-                  icon: Icon(
-                    isOnline ? Icons.send_rounded : Icons.link_rounded,
-                    size: 16,
-                  ),
-                  label: Text(
-                    isOnline ? l.t('peers.sendFile') : l.t('peers.connect'),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.onSurface,
-                    backgroundColor: AppColors.surfaceContainerLowest,
-                    side: const BorderSide(
-                      color: AppColors.surfaceContainerHigh,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                ),
+                child: isAwaitingApproval
+                    ? OutlinedButton.icon(
+                        onPressed: null,
+                        icon: const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        label: Text(l.t('peers.awaitingApproval')),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.onSurfaceVariant,
+                          backgroundColor: AppColors.surfaceContainerLowest,
+                          side: const BorderSide(
+                            color: AppColors.surfaceContainerHigh,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      )
+                    : isConnecting
+                    ? OutlinedButton.icon(
+                        onPressed: () => _cancelConnect(peer),
+                        icon: const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        label: Text(l.t('peers.cancelConnect')),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.danger,
+                          backgroundColor: AppColors.surfaceContainerLowest,
+                          side: BorderSide(
+                            color: AppColors.danger.withValues(alpha: 0.45),
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      )
+                    : OutlinedButton.icon(
+                        onPressed: () =>
+                            isOnline ? _send(peer) : _connectPeer(peer),
+                        icon: Icon(
+                          isOnline ? Icons.send_rounded : Icons.link_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          isOnline
+                              ? l.t('peers.sendFile')
+                              : l.t('peers.connect'),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.onSurface,
+                          backgroundColor: AppColors.surfaceContainerLowest,
+                          side: const BorderSide(
+                            color: AppColors.surfaceContainerHigh,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
               ),
               if (isOnline) ...[
                 const SizedBox(width: 8),
@@ -1088,9 +1312,14 @@ class _PillButton extends StatelessWidget {
 }
 
 class _RadarCard extends StatefulWidget {
-  const _RadarCard({required this.peers, required this.onRefresh});
+  const _RadarCard({
+    required this.peers,
+    required this.pendingApprovals,
+    required this.onRefresh,
+  });
 
   final List<PeerEntry> peers;
+  final Set<String> pendingApprovals;
   final VoidCallback onRefresh;
 
   @override
@@ -1154,14 +1383,19 @@ class _RadarCardState extends State<_RadarCard>
           ),
         ),
         Text(
-          peer.statusText,
+          widget.pendingApprovals.contains(peer.id)
+              ? context.l10n.t('peers.awaitingApproval')              : peer.connecting
+              ? context.l10n.t('peers.connecting')
+              : peer.paired
+              ? context.l10n.t('peers.connected')
+              : peer.statusText,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: inter(
             8,
             weight: FontWeight.w500,
-            color: peer.connected
+            color: peer.paired || peer.connecting
                 ? AppColors.primary
                 : AppColors.onSurfaceVariant,
           ),
@@ -1198,7 +1432,7 @@ class _RadarCardState extends State<_RadarCard>
               const Spacer(),
               Text(
                 l.t('peers.online', {
-                  'count': '${widget.peers.where((p) => p.connected).length}',
+                  'count': '${widget.peers.where((p) => p.paired).length}',
                 }),
                 style: theme.textTheme.labelSmall,
               ),
