@@ -62,6 +62,9 @@ pub struct PeerEntry {
     pub code: String,
     #[serde(default)]
     pub platform: String,
+    /// `true` hanya untuk perangkat Drople yang terverifikasi (identify/beacon).
+    #[serde(default)]
+    pub verified: bool,
 }
 
 /// Permintaan transfer file yang menunggu persetujuan pengguna.
@@ -435,6 +438,9 @@ async fn run(
                             fingerprint: peer.fingerprint.clone(),
                             code: pairing::short_code(&peer.id),
                             platform: String::new(),
+                            // Hanya baris dengan nama yang pernah terverifikasi
+                            // sebagai perangkat Drople yang dianggap valid.
+                            verified: !peer.name.trim().is_empty(),
                         });
                     if entry.name.trim().is_empty() {
                         entry.name = format!("Perangkat {}", pairing::short_code(&peer.id));
@@ -598,6 +604,7 @@ async fn run(
                                     None,
                                     None,
                                     None,
+                                    Some(true),
                                 );
                             }
                         }
@@ -679,10 +686,12 @@ fn upsert_peer(
     connected: Option<bool>,
     fingerprint: Option<&str>,
     platform: Option<&str>,
+    verified: Option<bool>,
 ) {
     let id = peer_id.to_string();
     let name = name.map(str::trim).filter(|n| !n.is_empty());
     let addr_strings: Vec<String> = addrs.iter().map(|a| a.to_string()).collect();
+    let mut should_persist = false;
 
     if let Ok(mut state) = shared.lock() {
         let entry = state.peers.entry(id.clone()).or_insert_with(|| PeerEntry {
@@ -697,6 +706,7 @@ fn upsert_peer(
             fingerprint: String::new(),
             code: pairing::short_code(&id),
             platform: String::new(),
+            verified: false,
         });
         if let Some(n) = name {
             entry.name = n.to_string();
@@ -713,10 +723,17 @@ fn upsert_peer(
         if let Some(p) = platform {
             entry.platform = p.to_string();
         }
+        if let Some(v) = verified {
+            entry.verified = v;
+        }
         entry.last_seen = now_millis();
+        should_persist = entry.verified;
     }
 
     if let Some(conn) = db_conn {
+        if !should_persist {
+            return;
+        }
         let _ = db::upsert_peer(
             conn,
             &id,
@@ -733,15 +750,19 @@ fn set_connected(
     peer_id: &PeerId,
     connected: bool,
 ) {
+    let mut verified = false;
     if let Ok(mut state) = shared.lock() {
         if let Some(entry) = state.peers.get_mut(&peer_id.to_string()) {
             entry.connected = connected;
             entry.last_seen = now_millis();
+            verified = entry.verified;
         }
     }
-    if let Some(conn) = db_conn {
-        let id = peer_id.to_string();
-        let _ = db::upsert_peer(conn, &id, "", &id, "");
+    if verified {
+        if let Some(conn) = db_conn {
+            let id = peer_id.to_string();
+            let _ = db::upsert_peer(conn, &id, "", &id, "");
+        }
     }
 }
 
@@ -764,7 +785,7 @@ fn handle_swarm_event(
         }
         SwarmEvent::ConnectionEstablished { peer_id, .. } => {
             set_connected(shared, db_conn, &peer_id, true);
-            upsert_peer(shared, db_conn, &peer_id, None, &[], Some(true), None, None);
+            upsert_peer(shared, db_conn, &peer_id, None, &[], Some(true), None, None, None);
             if wire.pairing_outbound.remove(&peer_id) {
                 send_pairing_request(swarm, wire, peer_id);
             }
@@ -802,6 +823,7 @@ fn handle_swarm_event(
                         None,
                         None,
                         None,
+                        None,
                     );
                     // Hubungkan di level transport agar protokol identify bisa
                     // menukar nama perangkat. Ini tidak memberi akses data:
@@ -826,6 +848,12 @@ fn handle_swarm_event(
                 for (peer_id, _) in list {
                     if !swarm.is_connected(&peer_id) {
                         set_connected(shared, db_conn, &peer_id, false);
+                        let id = peer_id.to_string();
+                        if let Ok(mut state) = shared.lock() {
+                            if state.peers.get(&id).map(|e| !e.verified).unwrap_or(false) {
+                                state.peers.remove(&id);
+                            }
+                        }
                     }
                 }
             }
@@ -833,33 +861,36 @@ fn handle_swarm_event(
         SwarmEvent::Behaviour(DropleBehaviourEvent::Identify(event)) => {
             if let identify::Event::Received { peer_id, info, .. } = event {
                 let raw = info.agent_version;
-                let (platform, name) = match raw.strip_prefix("Drople|") {
-                    Some(rest) => match rest.split_once('|') {
-                        Some((platform, name)) => (Some(platform.to_string()), name.to_string()),
-                        None => (None, rest.to_string()),
-                    },
-                    None => {
-                        let name = if raw.contains("libp2p") || raw.contains("rust-") {
-                            format!(
-                                "Perangkat {}",
-                                &peer_id.to_string()[..6.min(peer_id.to_string().len())]
-                            )
-                        } else {
-                            raw.clone()
-                        };
-                        (None, name)
+                if !raw.starts_with("Drople|") {
+                    // Peer libp2p lain (bukan Drople): jangan tampilkan/simpan.
+                    let id = peer_id.to_string();
+                    if let Ok(mut state) = shared.lock() {
+                        if state.peers.get(&id).map(|e| !e.verified).unwrap_or(false) {
+                            state.peers.remove(&id);
+                        }
                     }
-                };
-                upsert_peer(
-                    shared,
-                    db_conn,
-                    &peer_id,
-                    Some(&name),
-                    &info.listen_addrs,
-                    None,
-                    None,
-                    platform.as_deref(),
-                );
+                } else {
+                    let (platform, name) = match raw.strip_prefix("Drople|") {
+                        Some(rest) => match rest.split_once('|') {
+                            Some((platform, name)) => {
+                                (Some(platform.to_string()), name.to_string())
+                            }
+                            None => (None, rest.to_string()),
+                        },
+                        None => (None, raw.clone()),
+                    };
+                    upsert_peer(
+                        shared,
+                        db_conn,
+                        &peer_id,
+                        Some(&name),
+                        &info.listen_addrs,
+                        None,
+                        None,
+                        platform.as_deref(),
+                        Some(true),
+                    );
+                }
             }
         }
         SwarmEvent::Behaviour(DropleBehaviourEvent::Ping(event)) => {

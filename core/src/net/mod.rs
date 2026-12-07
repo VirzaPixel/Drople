@@ -94,9 +94,27 @@ pub fn set_device_name(name: &str) -> Result<()> {
 }
 
 pub fn peers_json() -> Result<String> {
+    guard_snapshot_peers()
+}
+
+/// Hanya tampilkan perangkat Drople terverifikasi yang masih terhubung atau
+/// baru terlihat; entri lama dari DB / peer libp2p lain tidak ikut tampil.
+const PEER_VISIBLE_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+fn guard_snapshot_peers() -> Result<String> {
     let guard = lock()?;
+    let now = db::now_millis();
     let peers = match guard.as_ref() {
-        Some(handle) => handle.snapshot().peers.into_values().collect::<Vec<_>>(),
+        Some(handle) => handle
+            .snapshot()
+            .peers
+            .into_values()
+            .filter(|p| {
+                p.verified
+                    && (p.connected
+                        || now.saturating_sub(p.last_seen) <= PEER_VISIBLE_WINDOW_MS)
+            })
+            .collect::<Vec<_>>(),
         None => Vec::new(),
     };
     Ok(serde_json::to_string(&peers)?)

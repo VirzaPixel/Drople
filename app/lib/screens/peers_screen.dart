@@ -99,6 +99,8 @@ class PeersScreen extends StatefulWidget {
 }
 
 class _PeersScreenState extends State<PeersScreen> {
+  // Sembunyikan sementara panel Wireless Debugging selama pemantauan bug.
+  static const bool _showWirelessDebugging = false;
   List<PeerEntry> _peers = const [];
   String _code = '------';
   Timer? _ticker;
@@ -497,8 +499,10 @@ class _PeersScreenState extends State<PeersScreen> {
                   _codeCard(theme),
                   const SizedBox(height: 10),
                   _useCodeCard(theme),
-                  const SizedBox(height: 10),
-                  _debugCard(theme),
+                  if (_showWirelessDebugging) ...[
+                    const SizedBox(height: 10),
+                    _debugCard(theme),
+                  ],
                   const SizedBox(height: 10),
                   _RadarCard(
                     peers: _peers,
