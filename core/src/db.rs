@@ -324,6 +324,32 @@ pub fn delete_setting(conn: &Connection, key: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+pub struct KnownPeer {
+    pub id: String,
+    pub name: String,
+    pub fingerprint: String,
+    pub last_seen: Option<i64>,
+}
+
+pub fn list_known_peers(conn: &Connection) -> Result<Vec<KnownPeer>> {
+    let mut stmt =
+        conn.prepare("SELECT id, name, fingerprint, last_seen FROM peers ORDER BY last_seen DESC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(KnownPeer {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            fingerprint: row.get(2)?,
+            last_seen: row.get(3)?,
+        })
+    })?;
+    let mut peers = Vec::new();
+    for row in rows {
+        peers.push(row?);
+    }
+    Ok(peers)
+}
+
 pub fn upsert_peer(
     conn: &Connection,
     id: &str,
@@ -541,6 +567,19 @@ pub fn fail_stale_file_transfers(conn: &Connection) -> Result<usize> {
         params![now],
     )?;
     Ok(affected)
+}
+
+pub fn list_unfinished_file_transfers(conn: &Connection) -> Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, created_at FROM file_transfers
+         WHERE status IN ('pending', 'active')",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let mut transfers = Vec::new();
+    for row in rows {
+        transfers.push(row?);
+    }
+    Ok(transfers)
 }
 
 pub fn list_file_transfers(conn: &Connection) -> Result<Vec<FileTransferView>> {

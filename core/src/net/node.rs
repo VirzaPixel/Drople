@@ -38,6 +38,12 @@ const TRANSFER_DISCONNECT_GRACE: Duration = Duration::from_secs(15);
 const TRANSFER_IDLE_RESUME: Duration = Duration::from_secs(12);
 /// Batas umur permintaan transfer masuk yang belum dijawab pengguna.
 const PENDING_OFFER_TTL: Duration = Duration::from_secs(110);
+/// Batas waktu tanpa aktivitas sebelum transfer yang masih terhubung ditandai gagal.
+const TRANSFER_STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Batas waktu total sebuah transfer sebelum ditandai gagal.
+const TRANSFER_MAX_DURATION: Duration = Duration::from_secs(30 * 60);
+/// Tenggang rekonsiliasi baris DB sebelum dianggap yatim dan digagalkan.
+const TRANSFER_RECONCILE_GRACE: Duration = Duration::from_secs(30);
 /// Jumlah maksimum percobaan ulang request yang gagal sebelum ditandai gagal.
 const MAX_TRANSFER_ATTEMPTS: u32 = 5;
 
@@ -109,6 +115,10 @@ enum NetworkCommand {
     CancelTransfer(String),
     ApproveFile(String),
     RejectFile(String),
+    DiscoveredName {
+        peer_id: String,
+        name: String,
+    },
     Shutdown,
 }
 
@@ -132,6 +142,7 @@ struct OutboundTransfer {
     chunks: Vec<chunking::FileChunk>,
     next_index: usize,
     offer_acked: bool,
+    started: Instant,
     last_activity: Instant,
     attempts: u32,
 }
@@ -237,12 +248,14 @@ impl NodeHandle {
         });
     }
 
-    pub fn send_file(&self, peer_id: &str, transfer_id: &str, file_path: &str) {
-        let _ = self.cmd_tx.send_blocking(NetworkCommand::SendFile {
-            peer_id: peer_id.to_string(),
-            transfer_id: transfer_id.to_string(),
-            file_path: file_path.to_string(),
-        });
+    pub fn send_file(&self, peer_id: &str, transfer_id: &str, file_path: &str) -> Result<()> {
+        self.cmd_tx
+            .send_blocking(NetworkCommand::SendFile {
+                peer_id: peer_id.to_string(),
+                transfer_id: transfer_id.to_string(),
+                file_path: file_path.to_string(),
+            })
+            .map_err(|_| DropleError::NotConnected)
     }
 
     pub fn approve_peer(&self, peer_id: &str) {
@@ -307,6 +320,7 @@ pub fn spawn(keypair: Keypair, db_path: Option<String>, device_name: String) -> 
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
     let shared_thread = Arc::clone(&shared);
+    let cmd_tx_for_run = cmd_tx.clone();
 
     std::thread::Builder::new()
         .name("drople-p2p".into())
@@ -320,6 +334,7 @@ pub fn spawn(keypair: Keypair, db_path: Option<String>, device_name: String) -> 
                         keypair,
                         device_name,
                         cmd_rx,
+                        cmd_tx_for_run,
                         shared_thread,
                         db_path,
                         ready_tx,
@@ -349,11 +364,12 @@ async fn run(
     keypair: Keypair,
     device_name: String,
     cmd_rx: async_channel::Receiver<NetworkCommand>,
+    cmd_tx: async_channel::Sender<NetworkCommand>,
     shared: Arc<Mutex<SharedState>>,
     db_path: Option<String>,
     ready_tx: std::sync::mpsc::Sender<Result<()>>,
 ) {
-    let mut swarm = match build_swarm(keypair, device_name) {
+    let mut swarm = match build_swarm(keypair, device_name.clone()) {
         Ok(swarm) => swarm,
         Err(e) => {
             let _ = ready_tx.send(Err(e));
@@ -378,6 +394,46 @@ async fn run(
         .as_deref()
         .filter(|p| *p != ":memory:")
         .and_then(|p| Connection::open(p).ok());
+
+    if let Some(conn) = &db_conn {
+        if let Ok(peers) = db::list_known_peers(conn) {
+            if let Ok(mut state) = shared.lock() {
+                for peer in peers {
+                    let fallback = format!("Perangkat {}", pairing::short_code(&peer.id));
+                    let entry = state
+                        .peers
+                        .entry(peer.id.clone())
+                        .or_insert_with(|| PeerEntry {
+                            id: peer.id.clone(),
+                            name: fallback,
+                            last_seen: peer.last_seen.unwrap_or(0),
+                            connected: false,
+                            latency_ms: None,
+                            addresses: Vec::new(),
+                            fingerprint: peer.fingerprint.clone(),
+                            code: pairing::short_code(&peer.id),
+                            platform: String::new(),
+                        });
+                    if entry.name.trim().is_empty() {
+                        entry.name = format!("Perangkat {}", pairing::short_code(&peer.id));
+                    }
+                    if entry.fingerprint.is_empty() {
+                        entry.fingerprint = peer.fingerprint;
+                    }
+                }
+            }
+        }
+    }
+
+    let _beacon = {
+        let local_peer_id = shared
+            .lock()
+            .map(|state| state.local_peer_id.clone())
+            .unwrap_or_default();
+        crate::net::beacon::start(&local_peer_id, &device_name, move |peer_id, name| {
+            let _ = cmd_tx.send_blocking(NetworkCommand::DiscoveredName { peer_id, name });
+        })
+    };
 
     let mut wire = WireState::default();
     let mut watchdog = tokio::time::interval(Duration::from_secs(1));
@@ -504,6 +560,22 @@ async fn run(
                     }
                     Ok(NetworkCommand::RejectFile(transfer_id)) => {
                         reject_file_offer(&mut swarm, &mut wire, &shared, &transfer_id);
+                    }
+                    Ok(NetworkCommand::DiscoveredName { peer_id, name }) => {
+                        if let Ok(peer) = peer_id.parse::<PeerId>() {
+                            if peer != *swarm.local_peer_id() {
+                                upsert_peer(
+                                    &shared,
+                                    &db_conn,
+                                    &peer,
+                                    Some(&name),
+                                    &[],
+                                    None,
+                                    None,
+                                    None,
+                                );
+                            }
+                        }
                     }
                     Ok(NetworkCommand::Shutdown) | Err(_) => break,
                 }
@@ -829,7 +901,13 @@ fn start_outbound_file(
         .to_string();
 
     let total = chunks.iter().map(|c| c.size() as i64).sum::<i64>();
-    let file_hash = chunking::file_hash(path).unwrap_or_default();
+    let file_hash = match chunking::file_hash(path) {
+        Ok(hash) if !hash.is_empty() => hash,
+        _ => {
+            mark_transfer_failed(db_conn, transfer_id);
+            return;
+        }
+    };
     let transfer = OutboundTransfer {
         peer,
         file_name,
@@ -838,6 +916,7 @@ fn start_outbound_file(
         chunks,
         next_index: 0,
         offer_acked: false,
+        started: Instant::now(),
         last_activity: Instant::now(),
         attempts: 0,
     };
@@ -874,6 +953,12 @@ fn resume_transfer(
     db_conn: &Option<Connection>,
     transfer_id: &str,
 ) {
+    if transfer_is_terminal(db_conn, transfer_id) {
+        wire.outbound.remove(transfer_id);
+        wire.pending
+            .retain(|_, action| action.transfer_id != transfer_id);
+        return;
+    }
     let Some(transfer) = wire.outbound.get(transfer_id) else {
         return;
     };
@@ -917,6 +1002,12 @@ fn send_next_chunk(
     db_conn: &Option<Connection>,
     transfer_id: &str,
 ) {
+    if transfer_is_terminal(db_conn, transfer_id) {
+        wire.outbound.remove(transfer_id);
+        wire.pending
+            .retain(|_, action| action.transfer_id != transfer_id);
+        return;
+    }
     let Some(transfer) = wire.outbound.get_mut(transfer_id) else {
         return;
     };
@@ -1016,7 +1107,21 @@ fn register_file_offer(
             .send_response(channel, WireMessage::nack("koneksi belum diizinkan"));
         return;
     }
-    if wire.incoming.contains_key(&transfer_id) {
+    if file_hash.trim().is_empty() {
+        let _ = swarm
+            .behaviour_mut()
+            .wire
+            .send_response(channel, WireMessage::nack("hash file wajib diisi"));
+        return;
+    }
+    if let Some(incoming) = wire.incoming.get(&transfer_id) {
+        if incoming.peer != *peer {
+            let _ = swarm.behaviour_mut().wire.send_response(
+                channel,
+                WireMessage::nack("transfer id sedang dipakai peer lain"),
+            );
+            return;
+        }
         let _ = swarm
             .behaviour_mut()
             .wire
@@ -1026,6 +1131,13 @@ fn register_file_offer(
     // Pengirim mengulang penawaran (mis. karena timeout sesaat). Tetap
     // tunggu keputusan pengguna, tetapi gunakan channel terbaru.
     if let Some(existing) = wire.pending_offers.get_mut(&transfer_id) {
+        if existing.peer != *peer {
+            let _ = swarm.behaviour_mut().wire.send_response(
+                channel,
+                WireMessage::nack("transfer id sedang dipakai peer lain"),
+            );
+            return;
+        }
         existing.channel = channel;
         existing.created = Instant::now();
         if let Ok(mut state) = shared.lock() {
@@ -1175,6 +1287,19 @@ fn fail_peer_transfers(wire: &mut WireState, db_conn: &Option<Connection>, peer:
     }
 }
 
+fn fail_incoming_transfer(
+    wire: &mut WireState,
+    db_conn: &Option<Connection>,
+    transfer_id: &str,
+    status: &str,
+) {
+    if let Some(incoming) = wire.incoming.remove(transfer_id) {
+        drop(incoming.file);
+        let _ = std::fs::remove_file(&incoming.path);
+    }
+    update_transfer_status(db_conn, transfer_id, status);
+}
+
 /// Membatalkan transfer dari sisi pengguna (lokal).
 fn cancel_transfer(
     swarm: &mut Swarm<DropleBehaviour>,
@@ -1253,7 +1378,10 @@ fn file_watchdog(
             .values()
             .any(|action| action.transfer_id == *id);
         let idle = now.duration_since(transfer.last_activity);
-        if !connected && idle >= TRANSFER_DISCONNECT_GRACE {
+        let expired = now.duration_since(transfer.started) >= TRANSFER_MAX_DURATION;
+        if expired || idle >= TRANSFER_STALL_TIMEOUT {
+            fail_ids.push(id.clone());
+        } else if !connected && idle >= TRANSFER_DISCONNECT_GRACE {
             fail_ids.push(id.clone());
         } else if connected && !has_pending && idle >= TRANSFER_IDLE_RESUME {
             resume_ids.push(id.clone());
@@ -1266,19 +1394,45 @@ fn file_watchdog(
         resume_transfer(swarm, wire, db_conn, &id);
     }
 
-    let mut incoming_fail: Vec<String> = Vec::new();
+    let mut incoming_fail: Vec<(String, PeerId)> = Vec::new();
     for (id, transfer) in &wire.incoming {
-        if !peer_is_connected(shared, &transfer.peer)
-            && now.duration_since(transfer.last_activity) >= TRANSFER_DISCONNECT_GRACE
+        let idle = now.duration_since(transfer.last_activity);
+        if idle >= TRANSFER_STALL_TIMEOUT
+            || (!peer_is_connected(shared, &transfer.peer) && idle >= TRANSFER_DISCONNECT_GRACE)
         {
-            incoming_fail.push(id.clone());
+            incoming_fail.push((id.clone(), transfer.peer));
         }
     }
-    for id in incoming_fail {
+    for (id, peer) in incoming_fail {
         if let Some(incoming) = wire.incoming.remove(&id) {
             drop(incoming.file);
             let _ = std::fs::remove_file(&incoming.path);
             update_transfer_status(db_conn, &id, "failed");
+            let _ = swarm
+                .behaviour_mut()
+                .wire
+                .send_request(&peer, WireMessage::FileCancel { transfer_id: id });
+        }
+    }
+
+    // Rekonsiliasi baris DB yang tidak lagi punya state di memori (mis. proses
+    // restart atau handoff perintah yang gagal). Beri tenggang agar baris yang
+    // baru dibuat sempat diproses.
+    if let Some(conn) = db_conn {
+        if let Ok(rows) = db::list_unfinished_file_transfers(conn) {
+            let grace = TRANSFER_RECONCILE_GRACE.as_millis() as i64;
+            for (id, created_at) in rows {
+                if wire.outbound.contains_key(&id)
+                    || wire.incoming.contains_key(&id)
+                    || wire.pending_offers.contains_key(&id)
+                {
+                    continue;
+                }
+                if now_millis().saturating_sub(created_at) < grace {
+                    continue;
+                }
+                update_transfer_status(db_conn, &id, "failed");
+            }
         }
     }
 }
@@ -1469,41 +1623,62 @@ fn handle_incoming_request(
             data,
         } => {
             let _ = total;
-            let Some(incoming) = wire.incoming.get_mut(&transfer_id) else {
+            let Some(incoming) = wire.incoming.get(&transfer_id) else {
                 return WireMessage::nack("transfer tidak dikenal");
             };
+            if incoming.peer != *peer {
+                return WireMessage::nack("peer tidak berhak atas transfer ini");
+            }
             let bytes = match B64.decode(data.as_bytes()) {
                 Ok(bytes) => bytes,
                 Err(_) => return WireMessage::nack("chunk bukan base64 valid"),
             };
             let actual = sha256_hex(&bytes);
             if actual != chunk_hash {
+                fail_incoming_transfer(wire, db_conn, &transfer_id, "failed");
                 return WireMessage::nack("hash chunk tidak cocok");
             }
-            if incoming.received.contains(&index) {
-                return WireMessage::ack("chunk sudah diterima");
+            let failure: Option<String> = 'chunk: {
+                let Some(incoming) = wire.incoming.get_mut(&transfer_id) else {
+                    return WireMessage::nack("transfer tidak dikenal");
+                };
+                if incoming.received.contains(&index) {
+                    return WireMessage::ack("chunk sudah diterima");
+                }
+                let offset = index as u64 * chunking::CHUNK_SIZE as u64;
+                if let Err(e) = incoming.file.seek(SeekFrom::Start(offset)) {
+                    break 'chunk Some(e.to_string());
+                }
+                if let Err(e) = incoming.file.write_all(&bytes) {
+                    break 'chunk Some(e.to_string());
+                }
+                incoming.hasher.update(&bytes);
+                incoming.received.insert(index);
+                incoming.written += bytes.len() as i64;
+                incoming.last_activity = Instant::now();
+                set_transfer_progress(db_conn, &transfer_id, incoming.written);
+                None
+            };
+            if let Some(message) = failure {
+                fail_incoming_transfer(wire, db_conn, &transfer_id, "failed");
+                return WireMessage::nack(message);
             }
-            let offset = index as u64 * chunking::CHUNK_SIZE as u64;
-            if let Err(e) = incoming.file.seek(SeekFrom::Start(offset)) {
-                return WireMessage::nack(e.to_string());
-            }
-            if let Err(e) = incoming.file.write_all(&bytes) {
-                return WireMessage::nack(e.to_string());
-            }
-            incoming.hasher.update(&bytes);
-            incoming.received.insert(index);
-            incoming.written += bytes.len() as i64;
-            incoming.last_activity = Instant::now();
-            set_transfer_progress(db_conn, &transfer_id, incoming.written);
             WireMessage::ack("chunk diterima")
         }
         WireMessage::FileDone { transfer_id } => {
+            let Some(existing) = wire.incoming.get(&transfer_id) else {
+                return WireMessage::nack("transfer tidak dikenal");
+            };
+            if existing.peer != *peer {
+                return WireMessage::nack("peer tidak berhak atas transfer ini");
+            }
             let Some(incoming) = wire.incoming.remove(&transfer_id) else {
                 return WireMessage::nack("transfer tidak dikenal");
             };
             let actual = hex_digest(incoming.hasher.finalize());
             drop(incoming.file);
-            if !incoming.expected_hash.is_empty() && actual != incoming.expected_hash {
+            if actual != incoming.expected_hash {
+                let _ = std::fs::remove_file(&incoming.path);
                 update_transfer_status(db_conn, &transfer_id, "failed");
                 return WireMessage::nack("hash file tidak cocok");
             }
@@ -1514,6 +1689,24 @@ fn handle_incoming_request(
         WireMessage::FileCancel { transfer_id } => {
             // Penerima meminta pembatalan (atau sebaliknya). Hentikan state
             // lokal tanpa mengirim balasan cancel lagi.
+            if let Some(transfer) = wire.outbound.get(&transfer_id) {
+                if transfer.peer != *peer {
+                    return WireMessage::nack("peer tidak berhak atas transfer ini");
+                }
+            }
+            if let Some(offer) = wire.pending_offers.get(&transfer_id) {
+                if offer.peer != *peer {
+                    return WireMessage::nack("peer tidak berhak atas transfer ini");
+                }
+            }
+            if let Some(incoming) = wire.incoming.get(&transfer_id) {
+                if incoming.peer != *peer {
+                    return WireMessage::nack("peer tidak berhak atas transfer ini");
+                }
+            }
+            let had = wire.outbound.contains_key(&transfer_id)
+                || wire.incoming.contains_key(&transfer_id)
+                || wire.pending_offers.contains_key(&transfer_id);
             wire.pending_offers.remove(&transfer_id);
             if let Ok(mut state) = shared.lock() {
                 state.pending_file_offers.remove(&transfer_id);
@@ -1523,13 +1716,11 @@ fn handle_incoming_request(
                 wire.pending
                     .retain(|_, action| action.transfer_id != transfer_id);
             }
-            let incoming = wire.incoming.remove(&transfer_id);
-            if let Some(incoming) = incoming {
+            if let Some(incoming) = wire.incoming.remove(&transfer_id) {
                 drop(incoming.file);
                 let _ = std::fs::remove_file(&incoming.path);
-                update_transfer_status(db_conn, &transfer_id, "cancelled");
             }
-            if outbound.is_none() {
+            if had || outbound.is_some() {
                 update_transfer_status(db_conn, &transfer_id, "cancelled");
             }
             WireMessage::ack("transfer dibatalkan")
@@ -1619,6 +1810,15 @@ fn update_transfer_status(db_conn: &Option<Connection>, transfer_id: &str, statu
     if let Some(conn) = db_conn {
         let _ = db::update_file_transfer_status(conn, transfer_id, status);
     }
+}
+
+fn transfer_is_terminal(db_conn: &Option<Connection>, transfer_id: &str) -> bool {
+    let Some(conn) = db_conn else {
+        return false;
+    };
+    db::get_file_transfer_status(conn, transfer_id)
+        .map(|status| db::is_terminal_transfer_status(&status))
+        .unwrap_or(false)
 }
 
 fn set_transfer_progress(db_conn: &Option<Connection>, transfer_id: &str, progress: i64) {
@@ -1762,7 +1962,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
 
-        node_a.send_file(
+        let _ = node_a.send_file(
             node_b.local_peer_id(),
             "transfer-test",
             &source.to_string_lossy(),

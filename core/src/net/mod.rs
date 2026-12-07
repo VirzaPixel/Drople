@@ -1,3 +1,4 @@
+mod beacon;
 pub mod identity;
 pub mod node;
 pub mod pairing;
@@ -240,9 +241,16 @@ pub fn disconnect_peer(peer_id: &str) -> Result<()> {
     })
 }
 
-/// Mengembalikan kode pairing pendek 6 karakter untuk perangkat ini.
+/// Mengembalikan payload pairing lengkap `DRO1:<base64>` untuk perangkat ini.
 pub fn pairing_start() -> Result<String> {
-    local_short_code()
+    handle_with(|handle| {
+        let state = handle.snapshot();
+        Ok(pairing::new_code(
+            state.local_peer_id,
+            state.listen_addrs,
+            state.local_fingerprint,
+        ))
+    })
 }
 
 pub fn pairing_connect(code: &str) -> Result<()> {
@@ -311,10 +319,10 @@ pub fn sync_with_peer(_peer_id: &str) -> Result<()> {
 
 /// Menjadwalkan pengiriman file ke peer melalui node P2P.
 pub fn send_file(peer_id: &str, transfer_id: &str, file_path: &str) -> Result<()> {
-    handle_with(|handle| {
-        handle.send_file(peer_id, transfer_id, file_path);
-        Ok(())
-    })
+    if !is_running() {
+        return Err(DropleError::NotConnected);
+    }
+    handle_with(|handle| handle.send_file(peer_id, transfer_id, file_path))
 }
 
 /// Menentukan folder tujuan penerimaan file.

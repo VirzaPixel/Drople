@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -18,21 +19,47 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, backgroundChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "start" -> {
-                        requestNotificationPermission()
-                        val intent = Intent(this, DropleForegroundService::class.java).apply {
-                            action = DropleForegroundService.ACTION_START
-                        }
-                        ContextCompat.startForegroundService(this, intent)
-                        result.success(null)
-                    }
+                    "start" -> result.success(startBackgroundService())
                     "stop" -> {
-                        stopService(Intent(this, DropleForegroundService::class.java))
-                        result.success(null)
+                        stopBackgroundService()
+                        result.success(true)
                     }
+                    "isRunning" -> result.success(DropleForegroundService.isRunning)
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun startBackgroundService(): Boolean {
+        requestNotificationPermission()
+        return try {
+            val intent = Intent(this, DropleForegroundService::class.java).apply {
+                action = DropleForegroundService.ACTION_START
+            }
+            ContextCompat.startForegroundService(this, intent)
+            true
+        } catch (t: Throwable) {
+            // Mis. ForegroundServiceStartNotAllowedException saat app di
+            // background, atau izin FGS tidak tersedia.
+            Log.w(TAG, "Gagal memulai foreground service", t)
+            false
+        }
+    }
+
+    private fun stopBackgroundService() {
+        try {
+            val intent = Intent(this, DropleForegroundService::class.java).apply {
+                action = DropleForegroundService.ACTION_STOP
+            }
+            ContextCompat.startForegroundService(this, intent)
+        } catch (t: Throwable) {
+            Log.w(TAG, "ACTION_STOP gagal, fallback stopService", t)
+            try {
+                stopService(Intent(this, DropleForegroundService::class.java))
+            } catch (inner: Throwable) {
+                Log.w(TAG, "stopService gagal", inner)
+            }
+        }
     }
 
     private fun requestNotificationPermission() {
@@ -50,7 +77,23 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            // Service tetap berjalan tanpa izin; hanya notifikasinya yang
+            // disembunyikan sistem (Android 13+).
+            Log.i(TAG, "Izin POST_NOTIFICATIONS granted=$granted")
+        }
+    }
+
     companion object {
+        private const val TAG = "DropleBackground"
         private const val NOTIFICATION_PERMISSION_REQUEST = 7102
     }
 }
