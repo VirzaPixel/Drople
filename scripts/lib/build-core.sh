@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build Rust core dan salin lib ke app/native/ agar bisa dipakai Flutter.
-# Pemakaian: scripts/build_core.sh [release|debug]
+# Compile Rust core (host) lalu salin lib ke app/native/.
+# Dipakai otomatis oleh build-deb.sh dan CMake Linux.
+# Pemakaian: scripts/lib/build-core.sh [release|debug]
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROFILE="${1:-release}"
 
-# shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
 
 cd "$ROOT/core"
@@ -30,4 +30,4 @@ DEST="$ROOT/app/native"
 mkdir -p "$DEST"
 cp "$SRC" "$DEST/$LIB_NAME"
 
-echo "drople_core ($PROFILE) -> $DEST/$LIB_NAME"
+echo "Core ($PROFILE) -> $DEST/$LIB_NAME"

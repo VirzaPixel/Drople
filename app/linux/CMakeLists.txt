@@ -130,7 +130,7 @@ endif()
 # === Drople Rust core ===
 # Bangun core Rust lalu salin libdrople_core.so ke bundle lib/ agar
 # dapat dimuat oleh DynamicLibrary.open di Dart.
-set(DROPLE_CORE_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/build_core.sh")
+set(DROPLE_CORE_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/lib/build-core.sh")
 if(CMAKE_BUILD_TYPE MATCHES "Debug")
   set(DROPLE_CORE_PROFILE "debug")
 else()

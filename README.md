@@ -46,7 +46,11 @@ drople/
 ├── docs/
 │   └── FASE/              # Laporan & roadmap fase 1 s.d. 7
 └── scripts/
-    └── build_core.sh      # Skrip kompilasi otomatis Rust core -> Flutter native
+    ├── build-apk.sh       # Build APK Android
+    ├── build-deb.sh       # Build paket Debian
+    └── lib/
+        ├── build-core.sh  # Build Rust core (otomatis dipakai skrip di atas)
+        └── version.sh     # Helper penanya versi
 ```
 
 ---
@@ -58,44 +62,28 @@ drople/
 - Flutter SDK 3.12+ / Dart 3.12+
 - `libsqlite3` (atau gunakan bawaan bundled)
 
-### 1. Kompilasi Rust Core
-Gunakan skrip yang disediakan untuk mengkompilasi library C-shared dan menempatkannya ke direktori native Flutter:
+### 1. Interest to Try?
 
-```bash
-# Debug build
-./scripts/build_core.sh debug
+## Run Script
+Sebelum menjalankan aplikasi, jalankan beberapa scripts ini terlebih dahulu
 
-# Release build (direkomendasikan)
-./scripts/build_core.sh release
-```
+scripts/build-apk.sh
+scripts/build-deb.sh
 
-Output binary:
-- Linux: `app/native/libdrople_core.so`
-- macOS: `app/native/libdrople_core.dylib`
-- Windows: `app/native/drople_core.dll`
+## Run apk (android)
 
-### 2. Menjalankan Unit Tests
-
-**Rust Core:**
-```bash
-cd core
-cargo test
-```
-
-**Flutter App:**
-```bash
 cd app
-flutter test
-flutter analyze
-```
+flutter run
 
-### 3. Menjalankan Aplikasi Flutter
+## Run Desktop (Linux)
 
-```bash
 cd app
-flutter run -d linux # atau android / windows / macos
-```
----
+flutter run -d linux
+
+## Run Desktop (Windows)
+
+cd app
+flutter run -d windows
 
 ## Lisensi
 Proyek privat / mandiri oleh Virza.
