@@ -9,6 +9,7 @@ import 'package:open_filex/open_filex.dart';
 import '../l10n/l10n.dart';
 import '../models/file_transfer.dart';
 import '../models/peer.dart';
+import '../services/background_service.dart';
 import '../services/drople_file.dart';
 import '../services/drople_network.dart';
 import '../services/storage_info.dart';
@@ -88,7 +89,9 @@ class _FilesScreenState extends State<FilesScreen> {
         _transfers = transfers;
         _lanSpeed = speed;
       });
-    } catch (_) {}
+    } catch (e, st) {
+      debugPrint('FilesScreen._load gagal: $e\n$st');
+    }
   }
 
   List<FileTransferItem> get _visible {
@@ -121,6 +124,11 @@ class _FilesScreenState extends State<FilesScreen> {
     }
     final peer = await _choosePeer(peers);
     if (peer == null) return;
+
+    final backgroundStarted = await DropleBackgroundService.start();
+    if (!backgroundStarted) {
+      debugPrint('DropleBackgroundService.start gagal sebelum mengirim file');
+    }
 
     var sent = 0;
     for (final path in paths) {
@@ -811,8 +819,10 @@ class _FilesScreenState extends State<FilesScreen> {
       actionLabel = l.t('files.failed');
     } else if (isCancelled) {
       actionLabel = l.t('files.cancelled');
-    } else {
+    } else if (isActive) {
       actionLabel = l.t('files.processing');
+    } else {
+      actionLabel = item.status;
     }
     final failedStyle = isFailed || isCancelled;
 

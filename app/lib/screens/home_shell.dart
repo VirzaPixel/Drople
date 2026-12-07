@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../l10n/l10n.dart';
 import '../models/file_transfer.dart';
+import '../services/background_service.dart';
 import '../services/drople_core.dart';
 import '../services/drople_file.dart';
 import '../services/drople_network.dart';
@@ -24,7 +25,7 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   final DropleCore _core = DropleCore();
   final DropleNetwork _network = DropleNetwork.shared;
   final DropleFile _files = DropleFile();
@@ -37,6 +38,7 @@ class _HomeShellState extends State<HomeShell> {
   Timer? _offerTicker;
   bool _offerDialogOpen = false;
   final Set<String> _handledOffers = <String>{};
+  final List<PendingFileOffer> _offerQueue = <PendingFileOffer>[];
   static const _minimumSplashDuration = Duration(milliseconds: 1150);
 
   static const _destinations = [
@@ -53,6 +55,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _bootstrap();
   }
 
@@ -105,62 +108,135 @@ class _HomeShellState extends State<HomeShell> {
     final List<PendingFileOffer> offers;
     try {
       offers = _files.pendingOffers();
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('HomeShell._checkFileOffers gagal: $e\n$st');
       return;
     }
     final activeIds = offers.map((offer) => offer.transferId).toSet();
     _handledOffers.removeWhere((id) => !activeIds.contains(id));
-    final pending = offers
-        .where((offer) => !_handledOffers.contains(offer.transferId))
-        .toList();
-    if (pending.isEmpty) return;
-
-    _offerDialogOpen = true;
-    final offer = pending.first;
-    _handledOffers.add(offer.transferId);
-    final l = context.l10n;
-    final device = offer.peerName.trim().isEmpty
-        ? l.t('peers.unnamed')
-        : offer.peerName.trim();
-    final accepted = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.download_rounded),
-        title: Text(ctx.l10n.t('files.incomingTitle')),
-        content: Text(
-          ctx.l10n.t('files.incomingMessage', {
-            'device': device,
-            'file': offer.fileName,
-            'size': formatBytes(offer.fileSize),
-          }),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(ctx.l10n.t('files.reject')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(ctx.l10n.t('files.accept')),
-          ),
-        ],
-      ),
+    _offerQueue.removeWhere(
+      (offer) => !activeIds.contains(offer.transferId),
     );
-    try {
-      if (accepted == true) {
-        _files.approveOffer(offer.transferId);
-      } else {
-        _files.rejectOffer(offer.transferId);
+    for (final offer in offers) {
+      if (_handledOffers.contains(offer.transferId)) continue;
+      if (_offerQueue.any((queued) => queued.transferId == offer.transferId)) {
+        continue;
       }
-    } catch (_) {}
-    _offerDialogOpen = false;
-    if (!mounted) return;
-    _showToast(
-      accepted == true
-          ? l.t('files.incomingAccepted')
-          : l.t('files.incomingRejected'),
-    );
+      _offerQueue.add(offer);
+    }
+    if (_offerQueue.isEmpty) return;
+
+    final offer = _offerQueue.removeAt(0);
+    _handledOffers.add(offer.transferId);
+    _offerDialogOpen = true;
+    try {
+      final backgroundStarted = await DropleBackgroundService.start();
+      if (!backgroundStarted) {
+        debugPrint(
+          'DropleBackgroundService.start gagal sebelum menerima tawaran file',
+        );
+      }
+      if (!mounted) return;
+      final l = context.l10n;
+      final device = offer.peerName.trim().isEmpty
+          ? l.t('peers.unnamed')
+          : offer.peerName.trim();
+      final shortCode = offer.peerId.trim();
+      final deviceLabel = shortCode.isEmpty
+          ? device
+          : '$device · ${l.t('files.code', {'code': shortCode})}';
+      final fileName = _safeFileName(offer.fileName);
+      final fingerprint = offer.fileHash.trim();
+      final fingerprintShort = fingerprint.length > 12
+          ? fingerprint.substring(0, 12)
+          : fingerprint;
+      final selfReportedNote = l.isEnglish
+          ? 'Sender name is self-reported and not verified.'
+          : 'Nama pengirim dilaporkan sendiri dan belum diverifikasi.';
+      final accepted = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          icon: const Icon(Icons.download_rounded),
+          title: Text(ctx.l10n.t('files.incomingTitle')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                ctx.l10n.t('files.incomingMessage', {
+                  'device': deviceLabel,
+                  'file': fileName,
+                  'size': formatBytes(offer.fileSize),
+                }),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                fingerprintShort.isEmpty
+                    ? selfReportedNote
+                    : '${ctx.l10n.t('diagnostics.fingerprint')}: $fingerprintShort',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(ctx.l10n.t('files.reject')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(ctx.l10n.t('files.accept')),
+            ),
+          ],
+        ),
+      );
+      var approved = false;
+      var rejected = false;
+      if (accepted == true) {
+        if (await _files.approveOffer(offer.transferId)) {
+          approved = true;
+        } else {
+          _handledOffers.remove(offer.transferId);
+        }
+      } else if (await _files.rejectOffer(offer.transferId)) {
+        rejected = true;
+      } else {
+        _handledOffers.remove(offer.transferId);
+      }
+      if (!mounted) return;
+      if (approved) {
+        _showToast(l.t('files.incomingAccepted'));
+      } else if (rejected) {
+        _showToast(l.t('files.incomingRejected'));
+      } else if (accepted == true) {
+        _showToast(
+          l.isEnglish ? 'Failed to accept transfer' : 'Gagal menerima transfer',
+        );
+      } else {
+        _showToast(
+          l.isEnglish ? 'Failed to reject transfer' : 'Gagal menolak transfer',
+        );
+      }
+    } catch (e, st) {
+      debugPrint('HomeShell._checkFileOffers dialog gagal: $e\n$st');
+      _handledOffers.remove(offer.transferId);
+    } finally {
+      _offerDialogOpen = false;
+    }
+    if (mounted && _offerQueue.isNotEmpty) {
+      unawaited(_checkFileOffers());
+    }
+  }
+
+  String _safeFileName(String raw) {
+    final normalized = raw.replaceAll('\\', '/');
+    final name = normalized
+        .split('/')
+        .last
+        .replaceAll(RegExp(r'[\x00-\x1f]'), '')
+        .trim();
+    return name.isEmpty ? 'file' : name;
   }
 
   void _showToast(String message) {
@@ -297,8 +373,31 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _offerTicker?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      unawaited(_keepTransferAlive());
+    }
+  }
+
+  Future<void> _keepTransferAlive() async {
+    try {
+      final transferActive = _files.listTransfers().any(
+        (transfer) => transfer.isActive,
+      );
+      if (!transferActive) return;
+      final started = await DropleBackgroundService.start();
+      if (!started) {
+        debugPrint('DropleBackgroundService.start gagal saat app dijeda');
+      }
+    } catch (e, st) {
+      debugPrint('HomeShell._keepTransferAlive gagal: $e\n$st');
+    }
   }
 
   Widget _warningBanner(BuildContext context) {

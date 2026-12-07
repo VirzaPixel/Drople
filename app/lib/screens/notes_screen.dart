@@ -120,8 +120,17 @@ class _NotesScreenState extends State<NotesScreen> {
         ],
       ),
     );
-    if (ok == true) {
+    if (ok != true) return;
+    if (!mounted) return;
+    final l = context.l10n;
+    try {
       widget.core.deleteNote(note.id);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(l.t('notes.deleteFailed'))));
+    } finally {
       _load();
     }
   }

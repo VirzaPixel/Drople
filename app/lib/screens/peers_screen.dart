@@ -9,6 +9,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../l10n/l10n.dart';
 import '../models/peer.dart';
+import '../services/background_service.dart';
 import '../services/drople_file.dart';
 import '../services/drople_network.dart';
 import '../theme/app_theme.dart';
@@ -191,16 +192,33 @@ class _PeersScreenState extends State<PeersScreen> {
     return code.split('');
   }
 
-  Future<void> _copyCode() async {
-    await Clipboard.setData(ClipboardData(text: _code));
+  Future<String?> _pairingPayload() async {
+    try {
+      final payload = (await widget.network.startPairing()).trim();
+      return payload.isEmpty ? null : payload;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _copyValue(String value) async {
+    await Clipboard.setData(ClipboardData(text: value));
     if (!mounted) return;
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(context.l10n.t('peers.codeCopied'))));
   }
 
-  void _showQr() {
+  Future<void> _copyCode() async {
+    final payload = await _pairingPayload();
+    await _copyValue(payload ?? _code);
+  }
+
+  Future<void> _showQr() async {
+    final payload = await _pairingPayload();
+    if (!mounted) return;
     final theme = Theme.of(context);
+    final qrData = payload ?? _code;
     showDialog<void>(
       context: context,
       builder: (ctx) => Dialog(
@@ -208,61 +226,86 @@ class _PeersScreenState extends State<PeersScreen> {
           constraints: const BoxConstraints(maxWidth: 360),
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  ctx.l10n.t('peers.qrTitle'),
-                  style: theme.textTheme.titleLarge,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  ctx.l10n.t('peers.qrHint'),
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall,
-                ),
-                const SizedBox(height: 20),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(18),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    ctx.l10n.t('peers.qrTitle'),
+                    style: theme.textTheme.titleLarge,
                   ),
-                  child: QrImageView(
-                    data: 'DRO1:$_code',
-                    size: 220,
-                    backgroundColor: Colors.white,
-                    eyeStyle: const QrEyeStyle(
-                      eyeShape: QrEyeShape.square,
-                      color: AppColors.surfaceContainerLowest,
+                  const SizedBox(height: 6),
+                  Text(
+                    ctx.l10n.t('peers.qrHint'),
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 20),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(18),
                     ),
-                    dataModuleStyle: const QrDataModuleStyle(
-                      dataModuleShape: QrDataModuleShape.square,
-                      color: AppColors.surfaceContainerLowest,
+                    child: QrImageView(
+                      data: qrData,
+                      size: 220,
+                      backgroundColor: Colors.white,
+                      eyeStyle: const QrEyeStyle(
+                        eyeShape: QrEyeShape.square,
+                        color: AppColors.surfaceContainerLowest,
+                      ),
+                      dataModuleStyle: const QrDataModuleStyle(
+                        dataModuleShape: QrDataModuleShape.square,
+                        color: AppColors.surfaceContainerLowest,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 18),
-                SelectableText(
-                  _code,
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    letterSpacing: 6,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                  const SizedBox(height: 18),
+                  Text(
+                    ctx.l10n.t('peers.codeTitle'),
+                    style: theme.textTheme.bodySmall,
                   ),
-                ),
-                const SizedBox(height: 18),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _copyCode();
-                    },
-                    icon: const Icon(Icons.copy_rounded, size: 18),
-                    label: Text(ctx.l10n.t('peers.copyCode')),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    _code,
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      letterSpacing: 6,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceContainerHighest.withValues(
+                        alpha: 0.6,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: SelectableText(
+                      qrData,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _copyValue(qrData);
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 18),
+                      label: Text(ctx.l10n.t('peers.copyCode')),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -283,22 +326,28 @@ class _PeersScreenState extends State<PeersScreen> {
     }
   }
 
+  bool _isPairingPayload(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.length > 10 && trimmed.toUpperCase().startsWith('DRO1:');
+  }
+
   String _normalize(String raw) {
     final trimmed = raw.trim();
+    if (_isPairingPayload(trimmed)) return trimmed;
     final withoutPrefix = trimmed.toUpperCase().startsWith('DRO1:')
         ? trimmed.substring(5)
         : trimmed;
     final compact = withoutPrefix
         .replaceAll(RegExp(r'[\s-]'), '')
         .toUpperCase();
-    // Kode pendek dinormalisasi; payload panjang (legacy base64) dibiarkan utuh.
-    return compact.length <= 10 ? compact : trimmed;
+    return compact;
   }
 
   Future<void> _connect(String raw) async {
     final l = context.l10n;
-    final code = _normalize(raw);
-    if (code.length < 4) {
+    final isPayload = _isPairingPayload(raw);
+    final code = isPayload ? raw.trim() : _normalize(raw);
+    if (!isPayload && code.length < 4) {
       _toast(l.t('peers.invalidCode'));
       return;
     }
@@ -308,7 +357,8 @@ class _PeersScreenState extends State<PeersScreen> {
       _toast(l.t('peers.toastSent'));
       _load(silent: false);
     } on StateError catch (e) {
-      final message = e.message.contains('kode 16')
+      final notFound = !isPayload && e.message.contains('kode 16');
+      final message = notFound
           ? l.t('peers.toastNotFound', {'code': code})
           : l.t('peers.toastConnectFailed');
       _toast(message);
@@ -385,8 +435,14 @@ class _PeersScreenState extends State<PeersScreen> {
       final file = await FilePicker.pickFile();
       final path = file?.path;
       if (path == null) return;
+      final backgroundStarted = await DropleBackgroundService.start();
+      if (!backgroundStarted) {
+        debugPrint('DropleBackgroundService.start gagal sebelum mengirim file');
+      }
       widget.files.sendFile(peer.id, path);
-      _toast(l.t('peers.sending', {'file': file!.name, 'peer': peer.name}));
+      _toast(
+        l.t('peers.sending', {'file': file!.name, 'peer': peer.displayName}),
+      );
     } catch (_) {
       _toast(l.t('peers.sendFailed'));
     }
@@ -396,11 +452,7 @@ class _PeersScreenState extends State<PeersScreen> {
     try {
       widget.network.disconnectPeer(peer.id);
       _toast(
-        context.l10n.t('peers.disconnected', {
-          'device': peer.name.trim().isEmpty
-              ? context.l10n.t('peers.unnamed')
-              : peer.name.trim(),
-        }),
+        context.l10n.t('peers.disconnected', {'device': peer.displayName}),
       );
       _load(silent: false);
     } catch (_) {
@@ -818,15 +870,12 @@ class _PeersScreenState extends State<PeersScreen> {
 
   Widget _peerCard(ThemeData theme, PeerEntry peer) {
     final l = context.l10n;
-    final name = peer.name.trim().isEmpty
-        ? l.t('peers.unnamed')
-        : peer.name.trim();
+    final name = peer.displayName;
     final isOnline = peer.connected;
+    final status = isOnline ? l.t('peers.connected') : peer.statusText;
     final subtitle = isOnline
-        ? '${l.t('peers.connected')}${peer.latencyMs != null ? ' · ${peer.latencyMs} ms' : ''}'
-        : l.t('peers.lastSeen', {
-            'time': formatRelative(peer.lastSeen, english: l.isEnglish),
-          });
+        ? '$status${peer.latencyMs != null ? ' · ${peer.latencyMs} ms' : ''}'
+        : '$status · ${l.t('peers.lastSeen', {'time': formatRelative(peer.lastSeen, english: l.isEnglish)})}';
 
     return AppCard(
       padding: const EdgeInsets.all(12),
@@ -1071,7 +1120,6 @@ class _RadarCardState extends State<_RadarCard>
   );
 
   Widget _node(PeerEntry peer) {
-    final l = context.l10n;
     final icon = _peerIconFor(peer);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1088,9 +1136,9 @@ class _RadarCardState extends State<_RadarCard>
         ),
         const SizedBox(height: 4),
         SizedBox(
-          width: 82,
+          width: 92,
           child: Text(
-            peer.name.trim().isEmpty ? l.t('peers.radarDevice') : peer.name,
+            peer.displayName,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
@@ -1099,6 +1147,19 @@ class _RadarCardState extends State<_RadarCard>
               weight: FontWeight.w500,
               color: AppColors.onSurfaceVariant,
             ),
+          ),
+        ),
+        Text(
+          peer.statusText,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: inter(
+            8,
+            weight: FontWeight.w500,
+            color: peer.connected
+                ? AppColors.primary
+                : AppColors.onSurfaceVariant,
           ),
         ),
       ],

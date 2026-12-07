@@ -139,17 +139,11 @@ pub fn pending_file_offers_json() -> Result<String> {
 }
 
 pub fn approve_file_offer(transfer_id: &str) -> Result<()> {
-    handle_with(|handle| {
-        handle.approve_file_offer(transfer_id);
-        Ok(())
-    })
+    handle_with(|handle| handle.approve_file_offer(transfer_id))
 }
 
 pub fn reject_file_offer(transfer_id: &str) -> Result<()> {
-    handle_with(|handle| {
-        handle.reject_file_offer(transfer_id);
-        Ok(())
-    })
+    handle_with(|handle| handle.reject_file_offer(transfer_id))
 }
 
 pub fn cancel_transfer(transfer_id: &str) -> Result<()> {

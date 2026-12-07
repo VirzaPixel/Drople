@@ -26,6 +26,13 @@ class _PairingDialogState extends State<PairingDialog> {
   bool _connecting = false;
   String? _error;
 
+  String get _qrData {
+    final value = _pairingCode?.trim() ?? '';
+    if (value.isEmpty) return '';
+    if (value.toUpperCase().startsWith('DRO1:')) return value;
+    return value.length <= 10 ? 'DRO1:$value' : value;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -90,32 +97,46 @@ class _PairingDialogState extends State<PairingDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (_pairingCode != null) ...[
-              const Text('Kode pairing Anda (tampilkan QR ke perangkat lain):',
-                  style: TextStyle(fontSize: 13, color: Colors.grey)),
+              const Text(
+                'Kode pairing Anda (tampilkan QR ke perangkat lain):',
+                style: TextStyle(fontSize: 13, color: Colors.grey),
+              ),
               const SizedBox(height: 8),
               QrImageView(
-                data: _pairingCode!,
+                data: _qrData,
                 version: QrVersions.auto,
                 size: 180.0,
                 gapless: false,
               ),
               const SizedBox(height: 8),
-              SelectableText(
-                _pairingCode!,
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: SelectableText(
+                  _qrData,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
               const Divider(),
-              const Text('Atau masukkan kode dari perangkat lain:',
-                  style: TextStyle(fontSize: 13, color: Colors.grey)),
+              const Text(
+                'Atau masukkan kode dari perangkat lain:',
+                style: TextStyle(fontSize: 13, color: Colors.grey),
+              ),
               const SizedBox(height: 8),
             ] else ...[
-              const Text('Masukkan pairing code:',
-                  style: TextStyle(fontSize: 13, color: Colors.grey)),
+              const Text(
+                'Masukkan pairing code:',
+                style: TextStyle(fontSize: 13, color: Colors.grey),
+              ),
               const SizedBox(height: 8),
             ],
             TextField(
@@ -125,12 +146,15 @@ class _PairingDialogState extends State<PairingDialog> {
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
-              maxLines: 1,
+              minLines: 1,
+              maxLines: 3,
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),
-              Text('$_error',
-                  style: const TextStyle(color: Colors.red, fontSize: 12)),
+              Text(
+                '$_error',
+                style: const TextStyle(color: Colors.red, fontSize: 12),
+              ),
             ],
           ],
         ),
@@ -150,7 +174,8 @@ class _PairingDialogState extends State<PairingDialog> {
           onPressed: _connecting ? null : _connect,
           child: _connecting
               ? const SizedBox(
-                  width: 16, height: 16,
+                  width: 16,
+                  height: 16,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Text('Hubungkan'),

@@ -73,8 +73,19 @@ class DropleFile {
         .toList();
   }
 
-  void approveOffer(String transferId) =>
-      _bindings.fileApproveOffer(transferId);
+  Future<bool> approveOffer(String transferId) async {
+    try {
+      return _bindings.fileApproveOffer(transferId) == 0;
+    } catch (_) {
+      return false;
+    }
+  }
 
-  void rejectOffer(String transferId) => _bindings.fileRejectOffer(transferId);
+  Future<bool> rejectOffer(String transferId) async {
+    try {
+      return _bindings.fileRejectOffer(transferId) == 0;
+    } catch (_) {
+      return false;
+    }
+  }
 }

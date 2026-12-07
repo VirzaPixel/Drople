@@ -113,8 +113,14 @@ enum NetworkCommand {
     ApprovePeer(String),
     RejectPeer(String),
     CancelTransfer(String),
-    ApproveFile(String),
-    RejectFile(String),
+    ApproveFile {
+        transfer_id: String,
+        reply: std::sync::mpsc::Sender<Result<()>>,
+    },
+    RejectFile {
+        transfer_id: String,
+        reply: std::sync::mpsc::Sender<Result<()>>,
+    },
     DiscoveredName {
         peer_id: String,
         name: String,
@@ -283,16 +289,32 @@ impl NodeHandle {
             .send_blocking(NetworkCommand::RejectPeer(peer_id.to_string()));
     }
 
-    pub fn approve_file_offer(&self, transfer_id: &str) {
-        let _ = self
-            .cmd_tx
-            .send_blocking(NetworkCommand::ApproveFile(transfer_id.to_string()));
+    pub fn approve_file_offer(&self, transfer_id: &str) -> Result<()> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.cmd_tx
+            .send_blocking(NetworkCommand::ApproveFile {
+                transfer_id: transfer_id.to_string(),
+                reply,
+            })
+            .map_err(|_| DropleError::NotConnected)?;
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(_) => Err(DropleError::NotConnected),
+        }
     }
 
-    pub fn reject_file_offer(&self, transfer_id: &str) {
-        let _ = self
-            .cmd_tx
-            .send_blocking(NetworkCommand::RejectFile(transfer_id.to_string()));
+    pub fn reject_file_offer(&self, transfer_id: &str) -> Result<()> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.cmd_tx
+            .send_blocking(NetworkCommand::RejectFile {
+                transfer_id: transfer_id.to_string(),
+                reply,
+            })
+            .map_err(|_| DropleError::NotConnected)?;
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(_) => Err(DropleError::NotConnected),
+        }
     }
 
     pub fn cancel_transfer(&self, transfer_id: &str) {
@@ -549,17 +571,20 @@ async fn run(
                             &transfer_id,
                         );
                     }
-                    Ok(NetworkCommand::ApproveFile(transfer_id)) => {
-                        approve_file_offer(
+                    Ok(NetworkCommand::ApproveFile { transfer_id, reply }) => {
+                        let result = approve_file_offer(
                             &mut swarm,
                             &mut wire,
                             &db_conn,
                             &shared,
                             &transfer_id,
                         );
+                        let _ = reply.send(result);
                     }
-                    Ok(NetworkCommand::RejectFile(transfer_id)) => {
-                        reject_file_offer(&mut swarm, &mut wire, &shared, &transfer_id);
+                    Ok(NetworkCommand::RejectFile { transfer_id, reply }) => {
+                        let result =
+                            reject_file_offer(&mut swarm, &mut wire, &shared, &transfer_id);
+                        let _ = reply.send(result);
                     }
                     Ok(NetworkCommand::DiscoveredName { peer_id, name }) => {
                         if let Ok(peer) = peer_id.parse::<PeerId>() {
@@ -656,6 +681,7 @@ fn upsert_peer(
     platform: Option<&str>,
 ) {
     let id = peer_id.to_string();
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
     let addr_strings: Vec<String> = addrs.iter().map(|a| a.to_string()).collect();
 
     if let Ok(mut state) = shared.lock() {
@@ -1090,6 +1116,7 @@ fn register_file_offer(
     channel: request_response::ResponseChannel<WireMessage>,
     swarm: &mut Swarm<DropleBehaviour>,
     shared: &Arc<Mutex<SharedState>>,
+    db_conn: &Option<Connection>,
     wire: &mut WireState,
 ) {
     let peer_id = peer.to_string();
@@ -1113,6 +1140,19 @@ fn register_file_offer(
             .wire
             .send_response(channel, WireMessage::nack("hash file wajib diisi"));
         return;
+    }
+    if let Some(conn) = db_conn {
+        if let Ok(status) = db::get_file_transfer_status(conn, &transfer_id) {
+            if db::is_terminal_transfer_status(&status) {
+                let response = if status == "completed" {
+                    WireMessage::ack("transfer sudah selesai")
+                } else {
+                    WireMessage::nack("transfer sudah berakhir")
+                };
+                let _ = swarm.behaviour_mut().wire.send_response(channel, response);
+                return;
+            }
+        }
     }
     if let Some(incoming) = wire.incoming.get(&transfer_id) {
         if incoming.peer != *peer {
@@ -1192,31 +1232,34 @@ fn approve_file_offer(
     db_conn: &Option<Connection>,
     shared: &Arc<Mutex<SharedState>>,
     transfer_id: &str,
-) {
+) -> Result<()> {
     if let Ok(mut state) = shared.lock() {
         state.pending_file_offers.remove(transfer_id);
     }
-    let Some(offer) = wire.pending_offers.remove(transfer_id) else {
-        return;
-    };
-    let response = match prepare_incoming(
+    let offer = wire
+        .pending_offers
+        .remove(transfer_id)
+        .ok_or(DropleError::NotFound)?;
+    let prepared = prepare_incoming(
         db_conn,
         &offer.peer,
         transfer_id,
         &offer.file_name,
         offer.file_size,
         &offer.file_hash,
-    ) {
-        Ok(incoming) => {
-            wire.incoming.insert(transfer_id.to_string(), incoming);
-            WireMessage::ack("offer diterima")
-        }
+    );
+    let response = match &prepared {
+        Ok(_) => WireMessage::ack("offer diterima"),
         Err(e) => WireMessage::nack(e.to_string()),
     };
-    let _ = swarm
+    swarm
         .behaviour_mut()
         .wire
-        .send_response(offer.channel, response);
+        .send_response(offer.channel, response)
+        .map_err(|_| DropleError::Internal("gagal mengirim persetujuan transfer".into()))?;
+    let incoming = prepared?;
+    wire.incoming.insert(transfer_id.to_string(), incoming);
+    Ok(())
 }
 
 fn reject_file_offer(
@@ -1224,17 +1267,23 @@ fn reject_file_offer(
     wire: &mut WireState,
     shared: &Arc<Mutex<SharedState>>,
     transfer_id: &str,
-) {
+) -> Result<()> {
     if let Ok(mut state) = shared.lock() {
         state.pending_file_offers.remove(transfer_id);
     }
-    let Some(offer) = wire.pending_offers.remove(transfer_id) else {
-        return;
-    };
-    let _ = swarm.behaviour_mut().wire.send_response(
-        offer.channel,
-        WireMessage::nack("transfer ditolak oleh penerima"),
-    );
+    let offer = wire
+        .pending_offers
+        .remove(transfer_id)
+        .ok_or(DropleError::NotFound)?;
+    swarm
+        .behaviour_mut()
+        .wire
+        .send_response(
+            offer.channel,
+            WireMessage::nack("transfer ditolak oleh penerima"),
+        )
+        .map_err(|_| DropleError::Internal("gagal mengirim penolakan transfer".into()))?;
+    Ok(())
 }
 
 fn fail_outbound_transfer(
@@ -1474,6 +1523,7 @@ fn handle_wire_event(
                         channel,
                         swarm,
                         shared,
+                        db_conn,
                         wire,
                     );
                     return;
@@ -1548,6 +1598,12 @@ fn handle_wire_response(
                 return;
             };
             if !ok {
+                if transfer_is_terminal(db_conn, &action.transfer_id) {
+                    wire.outbound.remove(&action.transfer_id);
+                    wire.pending
+                        .retain(|_, pending| pending.transfer_id != action.transfer_id);
+                    return;
+                }
                 if wire.outbound.contains_key(&action.transfer_id)
                     && message.contains("tidak dikenal")
                 {
@@ -1742,6 +1798,15 @@ fn prepare_incoming(
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty())
         .unwrap_or("drople-file");
+    if let Some(conn) = db_conn {
+        if let Ok(existing) = db::get_file_transfer(conn, transfer_id) {
+            // Baris terminal tidak boleh dihidupkan kembali menjadi transfer
+            // baru; penawaran ulang untuk transfer yang sudah berakhir ditolak.
+            if db::is_terminal_transfer_status(&existing.status) {
+                return Err(DropleError::InvalidInput("transfer sudah berakhir".into()));
+            }
+        }
+    }
     let dir = receive_dir(db_conn)?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| DropleError::Internal(format!("gagal membuat folder terima: {e}")))?;
@@ -1758,15 +1823,6 @@ fn prepare_incoming(
         .map_err(|e| DropleError::Internal(format!("gagal membuat file tujuan: {e}")))?;
 
     if let Some(conn) = db_conn {
-        let existing = db::get_file_transfer(conn, transfer_id).ok();
-        if let Some(existing) = &existing {
-            // Transfer dengan id yang sama pernah berakhir (mis. pengirim
-            // mengulang setelah koneksi pulih). Baris terminal tidak boleh
-            // dipakai lagi, jadi mulai ulang dari awal.
-            if db::is_terminal_transfer_status(&existing.status) {
-                db::delete_file_transfer(conn, transfer_id)?;
-            }
-        }
         let exists = db::get_file_transfer(conn, transfer_id).is_ok();
         if !exists {
             db::create_file_transfer(
@@ -1918,6 +1974,20 @@ mod tests {
     }
 
     #[test]
+    fn approve_unknown_file_offer_errors() {
+        let node =
+            spawn(Keypair::generate_ed25519(), None, "Test Device".into()).expect("spawn");
+        node.wait_listen_addr(Duration::from_secs(5));
+
+        let approve = node.approve_file_offer("transfer-tidak-ada");
+        let reject = node.reject_file_offer("transfer-tidak-ada");
+
+        node.stop();
+        assert!(matches!(approve, Err(DropleError::NotFound)));
+        assert!(matches!(reject, Err(DropleError::NotFound)));
+    }
+
+    #[test]
     fn file_transfer_over_wire() {
         let dir = tempfile::tempdir().expect("tempdir");
         let recv_dir = dir.path().join("recv");
@@ -1975,7 +2045,7 @@ mod tests {
             let offers = node_b.snapshot().pending_file_offers;
             if let Some(offer) = offers.get("transfer-test") {
                 assert_eq!(offer.file_name, "hello.txt");
-                node_b.approve_file_offer("transfer-test");
+                assert!(node_b.approve_file_offer("transfer-test").is_ok());
                 approved = true;
                 break;
             }

@@ -24,7 +24,7 @@ class PeerEntry {
   factory PeerEntry.fromJson(Map<String, dynamic> json) {
     return PeerEntry(
       id: json['id'] as String? ?? '',
-      name: json['name'] as String? ?? 'Unknown',
+      name: json['name'] as String? ?? 'Perangkat tak dikenal',
       lastSeen: (json['last_seen'] as num?)?.toInt() ?? 0,
       connected: json['connected'] as bool? ?? false,
       latencyMs: (json['latency_ms'] as num?)?.toInt(),
@@ -54,7 +54,16 @@ class PeerEntry {
   }
 
   String get shortId => id.length > 8 ? id.substring(0, 8) : id;
-  String get statusText => connected ? 'Terhubung' : 'Tidak terhubung';
+
+  String get displayName {
+    final trimmed = name.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    final shortCode = code.trim();
+    if (shortCode.isNotEmpty) return 'Perangkat $shortCode';
+    return 'Perangkat tak dikenal';
+  }
+
+  String get statusText => connected ? 'Terhubung' : 'Belum terhubung';
 }
 
 /// Ringkasan diagnostik koneksi P2P (panel Wireless Debugging).

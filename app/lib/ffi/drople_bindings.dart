@@ -190,6 +190,15 @@ class DropleBindings {
     }
   }
 
+  int _intWithString(String symbol, String value) {
+    final p = value.toNativeUtf8();
+    try {
+      return _lib.lookupFunction<_CodeNative, _CodeDart>(symbol)(p);
+    } finally {
+      malloc.free(p);
+    }
+  }
+
   bool _boolOut(String symbol) {
     final out = malloc<ffi.Int32>();
     try {
@@ -480,11 +489,11 @@ class DropleBindings {
 
   String filePendingOffersJson() => _stringOut('drople_file_pending_offers');
 
-  void fileApproveOffer(String transferId) =>
-      _callWithString('drople_file_approve', transferId);
+  int fileApproveOffer(String transferId) =>
+      _intWithString('drople_file_approve', transferId);
 
-  void fileRejectOffer(String transferId) =>
-      _callWithString('drople_file_reject', transferId);
+  int fileRejectOffer(String transferId) =>
+      _intWithString('drople_file_reject', transferId);
 
   // -------------------------------------------------------------------------
   // Google Drive & Backup
