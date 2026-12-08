@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../l10n/l10n.dart';
@@ -14,6 +13,7 @@ import '../services/drople_file.dart';
 import '../services/drople_network.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_chrome.dart';
+import '../widgets/splash_view.dart';
 import '../widgets/ui.dart';
 import 'backup_screen.dart';
 import 'diagnostics_screen.dart';
@@ -43,7 +43,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool _offerDialogOpen = false;
   final Set<String> _handledOffers = <String>{};
   final List<PendingFileOffer> _offerQueue = <PendingFileOffer>[];
-  static const _minimumSplashDuration = Duration(milliseconds: 550);
+  static const _minimumSplashDuration = Duration(milliseconds: 2200);
+  static const _rippleSettleDuration = Duration(milliseconds: 720);
 
   static const _destinations = [
     _Destination('nav.devices', Icons.radar_outlined, Icons.radar_rounded),
@@ -101,9 +102,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       }
 
       if (!mounted) return;
+      await _holdSplashVisible();
+      if (!mounted) return;
       setState(() => _bootstrapStep = _BootstrapStep.ready);
 
-      await _holdSplashVisible();
+      await Future<void>.delayed(_rippleSettleDuration);
       if (!mounted) return;
       setState(() => _ready = true);
       _startOfferWatcher();
@@ -137,9 +140,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
     final activeIds = offers.map((offer) => offer.transferId).toSet();
     _handledOffers.removeWhere((id) => !activeIds.contains(id));
-    _offerQueue.removeWhere(
-      (offer) => !activeIds.contains(offer.transferId),
-    );
+    _offerQueue.removeWhere((offer) => !activeIds.contains(offer.transferId));
     for (final offer in offers) {
       if (_handledOffers.contains(offer.transferId)) continue;
       if (_offerQueue.any((queued) => queued.transferId == offer.transferId)) {
@@ -309,7 +310,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       child = Scaffold(
         key: const ValueKey('splash'),
         backgroundColor: AppColors.background,
-        body: SafeArea(child: _Splash(step: _bootstrapStep)),
+        body: SafeArea(child: SplashView(stage: _bootstrapStep.index)),
       );
     } else if (_error != null) {
       final l = context.l10n;
@@ -471,299 +472,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 }
 
 enum _BootstrapStep { core, network, ready }
-
-class _Splash extends StatefulWidget {
-  const _Splash({required this.step});
-
-  final _BootstrapStep step;
-
-  @override
-  State<_Splash> createState() => _SplashState();
-}
-
-class _SplashState extends State<_Splash> with TickerProviderStateMixin {
-  late final AnimationController _pulseController;
-  late final Animation<double> _logoScale;
-  late final AnimationController _springController;
-  Offset _dragOffset = Offset.zero;
-  Offset _releaseOffset = Offset.zero;
-
-  static const double _maxPanOffset = 10.0;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 420),
-    );
-    _logoScale = TweenSequence<double>([
-      TweenSequenceItem(
-        tween: Tween(
-          begin: 1.0,
-          end: 0.93,
-        ).chain(CurveTween(curve: Curves.easeOut)),
-        weight: 26,
-      ),
-      TweenSequenceItem(
-        tween: Tween(
-          begin: 0.93,
-          end: 1.04,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)),
-        weight: 42,
-      ),
-      TweenSequenceItem(
-        tween: Tween(
-          begin: 1.04,
-          end: 1.0,
-        ).chain(CurveTween(curve: Curves.easeInOut)),
-        weight: 32,
-      ),
-    ]).animate(_pulseController);
-
-    _springController =
-        AnimationController(
-          vsync: this,
-          duration: const Duration(milliseconds: 320),
-        )..addListener(() {
-          final t = Curves.easeOutBack.transform(_springController.value);
-          setState(() {
-            _dragOffset = Offset.lerp(_releaseOffset, Offset.zero, t)!;
-          });
-        });
-  }
-
-  @override
-  void dispose() {
-    _pulseController.dispose();
-    _springController.dispose();
-    super.dispose();
-  }
-
-  void _handleLogoTap() {
-    HapticFeedback.selectionClick();
-    _pulseController.forward(from: 0);
-  }
-
-  void _handlePanStart(DragStartDetails _) {
-    _springController.stop();
-  }
-
-  void _handlePanUpdate(DragUpdateDetails details) {
-    final next = _dragOffset + details.delta * 0.45;
-    final distance = next.distance;
-    final clamped = distance > _maxPanOffset
-        ? next * (_maxPanOffset / distance)
-        : next;
-    setState(() => _dragOffset = clamped);
-  }
-
-  void _handlePanEnd([DragEndDetails? _]) {
-    if (_dragOffset == Offset.zero) return;
-    _releaseOffset = _dragOffset;
-    _springController.forward(from: 0);
-  }
-
-  String _stepLabel(L10n l) => switch (widget.step) {
-    _BootstrapStep.core => l.t('home.stepCore'),
-    _BootstrapStep.network => l.t('home.stepNetwork'),
-    _BootstrapStep.ready => l.t('home.stepReady'),
-  };
-
-  double get _progress => switch (widget.step) {
-    _BootstrapStep.core => 0.34,
-    _BootstrapStep.network => 0.74,
-    _BootstrapStep.ready => 1.0,
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final l = context.l10n;
-    return Center(
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0, end: 1),
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutCubic,
-        builder: (context, progress, child) => Opacity(
-          opacity: progress,
-          child: Transform.translate(
-            offset: Offset(0, 8 * (1 - progress)),
-            child: child,
-          ),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _handleLogoTap,
-                onPanStart: _handlePanStart,
-                onPanUpdate: _handlePanUpdate,
-                onPanEnd: _handlePanEnd,
-                onPanCancel: _handlePanEnd,
-                child: SizedBox(
-                  width: 164,
-                  height: 164,
-                  child: AnimatedBuilder(
-                    animation: _pulseController,
-                    builder: (context, child) {
-                      final t = _pulseController.value;
-                      final isPulsing =
-                          _pulseController.isAnimating || (t > 0 && t < 1);
-                      final rippleProgress = Curves.easeOutCubic.transform(t);
-                      final ringBoost = isPulsing ? (1.0 - t) : 0.0;
-                      final tilt = Matrix4.identity()
-                        ..setEntry(3, 2, 0.0014)
-                        ..rotateX(-_dragOffset.dy * 0.012)
-                        ..rotateY(_dragOffset.dx * 0.012);
-                      return Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          CustomPaint(
-                            size: const Size.square(164),
-                            painter: _RadarRingsPainter(
-                              rippleProgress: isPulsing ? rippleProgress : null,
-                              rippleAlpha: 1.0 - t,
-                            ),
-                          ),
-                          Transform.translate(
-                            offset: _dragOffset,
-                            child: Transform(
-                              alignment: Alignment.center,
-                              transform: tilt,
-                              child: Container(
-                                width: 94,
-                                height: 94,
-                                decoration: BoxDecoration(
-                                  color: AppColors.surfaceContainer.withValues(
-                                    alpha: 0.88 + (0.12 * ringBoost),
-                                  ),
-                                  borderRadius: BorderRadius.circular(28),
-                                  border: Border.all(
-                                    color: AppColors.primary.withValues(
-                                      alpha: 0.24 + (0.48 * ringBoost),
-                                    ),
-                                  ),
-                                ),
-                                alignment: Alignment.center,
-                                child: Transform.scale(
-                                  scale: _logoScale.value,
-                                  child: child,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                    child: const BrandMark(size: 72),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Drople',
-                style: theme.textTheme.headlineMedium?.copyWith(
-                  letterSpacing: -0.4,
-                ),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 20,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 200),
-                  switchInCurve: Curves.easeOut,
-                  switchOutCurve: Curves.easeIn,
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.15),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  ),
-                  child: Text(
-                    _stepLabel(l),
-                    key: ValueKey(widget.step),
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: AppColors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Container(
-                width: 136,
-                height: 3,
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceContainer,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: AnimatedFractionallySizedBox(
-                    duration: const Duration(milliseconds: 240),
-                    curve: Curves.easeOutCubic,
-                    widthFactor: _progress,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: AppColors.primary,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _RadarRingsPainter extends CustomPainter {
-  const _RadarRingsPainter({this.rippleProgress, this.rippleAlpha = 0});
-
-  final double? rippleProgress;
-  final double rippleAlpha;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final innerPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0
-      ..color = AppColors.primary.withValues(alpha: 0.14);
-    final outerPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0
-      ..color = AppColors.primary.withValues(alpha: 0.07);
-
-    canvas.drawCircle(center, 60, innerPaint);
-    canvas.drawCircle(center, 78, outerPaint);
-
-    if (rippleProgress != null) {
-      final radius = 48 + (32 * rippleProgress!);
-      final ripplePaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5
-        ..color = AppColors.primary.withValues(alpha: 0.45 * rippleAlpha);
-      canvas.drawCircle(center, radius, ripplePaint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_RadarRingsPainter oldDelegate) =>
-      oldDelegate.rippleProgress != rippleProgress ||
-      oldDelegate.rippleAlpha != rippleAlpha;
-}
 
 class _Destination {
   const _Destination(this.label, this.icon, this.selectedIcon);

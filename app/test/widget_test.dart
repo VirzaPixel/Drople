@@ -12,7 +12,8 @@ void main() {
 
     // Selesaikan timer splash dan lepaskan pohon widget agar timer periodik
     // (pemantau transfer) dibatalkan sebelum test berakhir.
-    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 1));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });

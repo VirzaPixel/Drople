@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 
@@ -507,16 +508,15 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                         constraints: const BoxConstraints(maxWidth: 900),
                         child: _loading
                             ? const Center(child: CircularProgressIndicator())
-                            : RefreshIndicator(
-                                onRefresh: _load,
-                                child: ListView(
-                                  controller: _scrollController,
-                                  reverse: _messages.isNotEmpty,
-                                  cacheExtent: _searchOpen ? 4000 : null,
-                                  keyboardDismissBehavior:
-                                      ScrollViewKeyboardDismissBehavior.onDrag,
-                                  physics:
-                                      const AlwaysScrollableScrollPhysics(),
+                            : ListView(
+                                controller: _scrollController,
+                                reverse: _messages.isNotEmpty,
+                                scrollCacheExtent: _searchOpen
+                                    ? const ScrollCacheExtent.pixels(4000)
+                                    : null,
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
+                                physics: const AlwaysScrollableScrollPhysics(),
                                 padding: const EdgeInsets.fromLTRB(
                                   16,
                                   10,
@@ -542,7 +542,9 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                                     ),
                                     SectionHeader(
                                       title: l.t('personalChat.chatTitle'),
-                                      subtitle: l.t('personalChat.chatSubtitle'),
+                                      subtitle: l.t(
+                                        'personalChat.chatSubtitle',
+                                      ),
                                     ),
                                   ] else ...[
                                     ..._chatEntries(
@@ -552,12 +554,13 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                                     ).reversed,
                                     SectionHeader(
                                       title: l.t('personalChat.chatTitle'),
-                                      subtitle: l.t('personalChat.chatSubtitle'),
+                                      subtitle: l.t(
+                                        'personalChat.chatSubtitle',
+                                      ),
                                     ),
                                   ],
                                 ],
                               ),
-                            ),
                       ),
                     ),
                   ],
@@ -926,7 +929,8 @@ class PersonalChatFilesScreen extends StatefulWidget {
   const PersonalChatFilesScreen({super.key});
 
   @override
-  State<PersonalChatFilesScreen> createState() => _PersonalChatFilesScreenState();
+  State<PersonalChatFilesScreen> createState() =>
+      _PersonalChatFilesScreenState();
 }
 
 class _PersonalChatFilesScreenState extends State<PersonalChatFilesScreen> {
@@ -1099,7 +1103,9 @@ class _PersonalChatFilesScreenState extends State<PersonalChatFilesScreen> {
                                         height: 42,
                                         decoration: BoxDecoration(
                                           color: Colors.white,
-                                          borderRadius: BorderRadius.circular(8),
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
                                         ),
                                         clipBehavior: Clip.antiAlias,
                                         child: Image.file(
@@ -1129,7 +1135,9 @@ class _PersonalChatFilesScreenState extends State<PersonalChatFilesScreen> {
                                 trailing: IconButton(
                                   tooltip: l.t('personalChat.delete'),
                                   onPressed: () => _delete(file),
-                                  icon: const Icon(Icons.delete_outline_rounded),
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                  ),
                                 ),
                               ),
                             ),
@@ -1356,7 +1364,9 @@ class _PersonalChatTrashScreenState extends State<PersonalChatTrashScreen> {
                                     Text(
                                       message.text,
                                       style: theme.textTheme.bodyMedium
-                                          ?.copyWith(color: AppColors.onSurface),
+                                          ?.copyWith(
+                                            color: AppColors.onSurface,
+                                          ),
                                     ),
                                   const SizedBox(height: 8),
                                   Row(

@@ -50,10 +50,7 @@ class L10n {
       'Nama sistem dipakai karena kolom nama kosong.',
       'The system name is used because the name field is empty.',
     ),
-    'peers.namePromptTitle': (
-      'Beri nama perangkat ini',
-      'Name this device',
-    ),
+    'peers.namePromptTitle': ('Beri nama perangkat ini', 'Name this device'),
     'peers.namePromptHint': (
       'Nama ini tampil di layar deteksi perangkat lain, bersama nama HP atau komputer. Boleh dikosongkan; connect dan kirim file tetap bisa.',
       'This name appears on other devices detection screens along with the phone or computer name. You can leave it empty; connecting and sending files still works.',
@@ -113,19 +110,10 @@ class L10n {
     'peers.unnamed': ('Perangkat Tanpa Nama', 'Unnamed device'),
     'peers.connected': ('Terhubung', 'Connected'),
     'peers.connecting': ('Menghubungkan...', 'Connecting...'),
-    'peers.awaitingApproval': (
-      'Menunggu persetujuan',
-      'Waiting for approval',
-    ),
+    'peers.awaitingApproval': ('Menunggu persetujuan', 'Waiting for approval'),
     'peers.cancelConnect': ('Batal menghubungkan', 'Cancel connecting'),
-    'peers.connectCancelled': (
-      'Koneksi dibatalkan',
-      'Connection cancelled',
-    ),
-    'peers.alreadyConnectedTitle': (
-      'Sudah terhubung',
-      'Already connected',
-    ),
+    'peers.connectCancelled': ('Koneksi dibatalkan', 'Connection cancelled'),
+    'peers.alreadyConnectedTitle': ('Sudah terhubung', 'Already connected'),
     'peers.alreadyConnectedMessage': (
       'Anda masih terhubung ke {device}. Putuskan dulu sebelum menghubungkan perangkat lain.',
       'You are still connected to {device}. Disconnect first before connecting another device.',
@@ -400,10 +388,10 @@ class L10n {
       'Diagnostik koneksi & hubungkan manual lewat alamat',
       'Connection diagnostics & manual connect by address',
     ),
-    'diagnostics.title': ('Diagnostik Koneksi', 'Connection Diagnostics'),
+    'diagnostics.title': ('Wireless Debugging', 'Wireless Debugging'),
     'diagnostics.subtitle': (
-      'Info peer, alamat jaringan, dan koneksi manual',
-      'Peer info, network addresses, and manual connection',
+      'Buka TCP lokal dan handshake ke perangkat Android ter-pairing.',
+      'Open a local TCP port and handshake with a paired Android device.',
     ),
     'diagnostics.refresh': ('Segarkan', 'Refresh'),
     'diagnostics.statusRunning': ('Jaringan P2P aktif', 'P2P network active'),
@@ -519,6 +507,10 @@ class L10n {
     'canvas.undo': ('Urungkan', 'Undo'),
     'canvas.redo': ('Ulangi', 'Redo'),
     'canvas.clear': ('Bersihkan', 'Clear'),
+    'canvas.clearConfirm': (
+      'Hapus semua goresan di kanvas ini?',
+      'Clear every stroke on this canvas?',
+    ),
     'canvas.pan': ('Geser papan', 'Pan board'),
     'canvas.zoomIn': ('Perbesar', 'Zoom in'),
     'canvas.zoomOut': ('Perkecil', 'Zoom out'),
@@ -539,8 +531,8 @@ class L10n {
       'Allow paired desktop devices to debug via encrypted Drople P2P tunnel.',
     ),
     'adb.hostSubtitle': (
-      'Teruskan port ADB lokal ke HP Android lewat jaringan P2P Drople agar terdeteksi oleh flutter run.',
-      'Forward a local ADB port to your Android phone over Drople P2P so flutter run detects it.',
+      'Satu tombol membuka port TCP lokal dan melakukan handshake ADB ke HP Android ter-pairing.',
+      'One button opens a local TCP port and performs the ADB handshake with a paired Android phone.',
     ),
     'adb.portLabel': ('Port ADB HP', 'Phone ADB port'),
     'adb.portHint': (
@@ -552,8 +544,8 @@ class L10n {
       'Belum ada perangkat ter-pairing. Lakukan pairing di menu Perangkat dulu.',
       'No paired device yet. Pair a device in the Devices tab first.',
     ),
-    'adb.start': ('Mulai Tunnel ADB', 'Start ADB Tunnel'),
-    'adb.stop': ('Hentikan Tunnel', 'Stop Tunnel'),
+    'adb.start': ('Buka TCP & Handshake', 'Open TCP & Handshake'),
+    'adb.stop': ('Tutup Tunnel', 'Close Tunnel'),
     'adb.active': ('Tunnel aktif di {endpoint}', 'Tunnel active on {endpoint}'),
     'adb.targetOn': (
       'Aktif — siap menerima koneksi ADB di port {port}',

@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
@@ -61,7 +63,8 @@ class CanvasStroke {
     }
     return CanvasStroke(
       points: points,
-      colorValue: (json['c'] as num?)?.toInt() ?? AppColors.onSurface.toARGB32(),
+      colorValue:
+          (json['c'] as num?)?.toInt() ?? AppColors.onSurface.toARGB32(),
       strokeWidth: (json['w'] as num?)?.toDouble() ?? 5.0,
       isEraser: json['e'] == true,
     );
@@ -171,18 +174,26 @@ class _NoteCanvasState extends State<NoteCanvas> {
 
   final TransformationController _transformController =
       TransformationController();
+  final ValueNotifier<int> _repaintTick = ValueNotifier<int>(0);
   Color _selectedColor = AppColors.onSurface;
   double _selectedWidth = 5.0;
   _CanvasTool _tool = _CanvasTool.pen;
 
+  final Set<int> _pointers = <int>{};
+  int? _drawingPointer;
   CanvasStroke? _activeStroke;
   List<CanvasStroke>? _eraseSnapshot;
+  Offset? _lastErasePos;
   final List<List<CanvasStroke>> _undoStack = [];
   final List<List<CanvasStroke>> _redoStack = [];
+  int _revision = 0;
+
+  static const int _maxHistory = 50;
 
   @override
   void dispose() {
     _transformController.dispose();
+    _repaintTick.dispose();
     super.dispose();
   }
 
@@ -248,65 +259,160 @@ class _NoteCanvasState extends State<NoteCanvas> {
     for (final s in source) s.copy(),
   ];
 
-  void _onPanStart(DragStartDetails details) {
-    final pos = details.localPosition;
-    if (_tool == _CanvasTool.eraser) {
-      _eraseSnapshot = _cloneStrokes(widget.data.strokes);
-      _eraseNear(pos);
+  void _pushUndo(List<CanvasStroke> snapshot) {
+    _undoStack.add(snapshot);
+    if (_undoStack.length > _maxHistory) _undoStack.removeAt(0);
+  }
+
+  void _pushRedo(List<CanvasStroke> snapshot) {
+    _redoStack.add(snapshot);
+    if (_redoStack.length > _maxHistory) _redoStack.removeAt(0);
+  }
+
+  void _bump() {
+    _revision++;
+    _repaintTick.value++;
+  }
+
+  bool _isDrawingPointer(PointerDownEvent event) {
+    if (event.kind == PointerDeviceKind.mouse &&
+        event.buttons != kPrimaryMouseButton) {
+      return false;
+    }
+    return true;
+  }
+
+  void _selectTool(_CanvasTool tool) {
+    if (_tool == tool) return;
+    HapticFeedback.selectionClick();
+    setState(() => _tool = tool);
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _pointers.add(event.pointer);
+    if (_tool == _CanvasTool.pan) return;
+    if (!_isDrawingPointer(event)) return;
+    if (_pointers.length > 1) {
+      _cancelActiveInteraction();
       return;
     }
-    if (_tool != _CanvasTool.pen) return;
+    if (_drawingPointer != null) return;
+    _drawingPointer = event.pointer;
+
+    if (_tool == _CanvasTool.eraser) {
+      _eraseSnapshot = _cloneStrokes(widget.data.strokes);
+      _lastErasePos = event.localPosition;
+      _eraseNear(event.localPosition);
+      return;
+    }
 
     setState(() {
       _activeStroke = CanvasStroke(
-        points: [pos],
+        points: [event.localPosition],
         colorValue: _selectedColor.toARGB32(),
         strokeWidth: _selectedWidth,
       );
     });
   }
 
-  void _onPanUpdate(DragUpdateDetails details) {
-    final pos = details.localPosition;
+  void _onPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _drawingPointer) return;
+    if (_pointers.length > 1) return;
+
     if (_tool == _CanvasTool.eraser) {
-      _eraseNear(pos);
+      final last = _lastErasePos ?? event.localPosition;
+      _eraseAlong(last, event.localPosition);
+      _lastErasePos = event.localPosition;
       return;
     }
     if (_tool != _CanvasTool.pen) return;
-
-    final active = _activeStroke;
-    if (active == null) return;
-    if (active.points.isNotEmpty &&
-        (active.points.last - pos).distanceSquared < 1.5) {
-      return;
-    }
-    setState(() {
-      active.points.add(pos);
-    });
+    _appendPoint(event.localPosition);
   }
 
-  void _onPanEnd(DragEndDetails details) {
-    if (_tool == _CanvasTool.eraser) {
-      final snapshot = _eraseSnapshot;
+  void _onPointerEnd(PointerEvent event, {required bool cancel}) {
+    _pointers.remove(event.pointer);
+    if (event.pointer != _drawingPointer) return;
+    _drawingPointer = null;
+    _lastErasePos = null;
+
+    if (_eraseSnapshot != null) {
+      final snapshot = _eraseSnapshot!;
       _eraseSnapshot = null;
-      if (snapshot != null && snapshot.length != widget.data.strokes.length) {
-        _undoStack.add(snapshot);
+      if (cancel) {
+        setState(() {
+          widget.data.strokes
+            ..clear()
+            ..addAll(snapshot);
+          _bump();
+        });
+        return;
+      }
+      if (snapshot.length != widget.data.strokes.length) {
+        _pushUndo(snapshot);
         _redoStack.clear();
         widget.onChanged();
-        setState(() {});
       }
+      setState(_bump);
+      return;
+    }
+
+    if (cancel) {
+      if (_activeStroke != null) setState(() => _activeStroke = null);
       return;
     }
 
     final active = _activeStroke;
     if (active == null) return;
-    _undoStack.add(_cloneStrokes(widget.data.strokes));
+    _activeStroke = null;
+    if (active.points.isEmpty) {
+      setState(() {});
+      return;
+    }
+    _pushUndo(_cloneStrokes(widget.data.strokes));
     _redoStack.clear();
     setState(() {
       widget.data.strokes.add(active);
-      _activeStroke = null;
+      _bump();
     });
     widget.onChanged();
+  }
+
+  void _cancelActiveInteraction() {
+    _lastErasePos = null;
+    if (_eraseSnapshot != null) {
+      final snapshot = _eraseSnapshot!;
+      _eraseSnapshot = null;
+      _drawingPointer = null;
+      setState(() {
+        widget.data.strokes
+          ..clear()
+          ..addAll(snapshot);
+        _bump();
+      });
+      return;
+    }
+    if (_activeStroke != null) {
+      _drawingPointer = null;
+      setState(() => _activeStroke = null);
+    }
+  }
+
+  void _appendPoint(Offset pos) {
+    final active = _activeStroke;
+    if (active == null) return;
+    final last = active.points.last;
+    final distanceSq = (pos - last).distanceSquared;
+    if (distanceSq < 1.0) return;
+
+    const maxStep = 4.0;
+    if (distanceSq > maxStep * maxStep) {
+      final steps = (math.sqrt(distanceSq) / maxStep).ceil();
+      for (var i = 1; i < steps; i++) {
+        active.points.add(Offset.lerp(last, pos, i / steps)!);
+      }
+    }
+    active.points.add(pos);
+    _bump();
   }
 
   void _eraseNear(Offset pos) {
@@ -316,8 +422,15 @@ class _NoteCanvasState extends State<NoteCanvas> {
       final threshold = eraserRadius + stroke.strokeWidth * 0.5;
       return _strokeNearPoint(stroke.points, pos, threshold);
     });
-    if (widget.data.strokes.length != before) {
-      setState(() {});
+    if (widget.data.strokes.length != before) _bump();
+  }
+
+  void _eraseAlong(Offset from, Offset to) {
+    final distance = (to - from).distance;
+    final step = math.max(6.0, _selectedWidth);
+    final steps = math.max(1, (distance / step).ceil());
+    for (var i = 1; i <= steps; i++) {
+      _eraseNear(Offset.lerp(from, to, i / steps)!);
     }
   }
 
@@ -339,42 +452,72 @@ class _NoteCanvasState extends State<NoteCanvas> {
     final ab = b - a;
     final lenSq = ab.dx * ab.dx + ab.dy * ab.dy;
     if (lenSq == 0) return (p - a).distanceSquared;
-    final t = (((p.dx - a.dx) * ab.dx + (p.dy - a.dy) * ab.dy) / lenSq)
-        .clamp(0.0, 1.0);
+    final t = (((p.dx - a.dx) * ab.dx + (p.dy - a.dy) * ab.dy) / lenSq).clamp(
+      0.0,
+      1.0,
+    );
     final proj = Offset(a.dx + t * ab.dx, a.dy + t * ab.dy);
     return (p - proj).distanceSquared;
   }
 
   void _undo() {
     if (_undoStack.isEmpty) return;
-    _redoStack.add(_cloneStrokes(widget.data.strokes));
+    _pushRedo(_cloneStrokes(widget.data.strokes));
     final prev = _undoStack.removeLast();
     setState(() {
       widget.data.strokes
         ..clear()
         ..addAll(prev);
+      _bump();
     });
     widget.onChanged();
   }
 
   void _redo() {
     if (_redoStack.isEmpty) return;
-    _undoStack.add(_cloneStrokes(widget.data.strokes));
+    _pushUndo(_cloneStrokes(widget.data.strokes));
     final next = _redoStack.removeLast();
     setState(() {
       widget.data.strokes
         ..clear()
         ..addAll(next);
+      _bump();
     });
     widget.onChanged();
   }
 
+  Future<void> _confirmClear() async {
+    if (widget.data.strokes.isEmpty) return;
+    final l = context.l10n;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(l.t('canvas.clear')),
+        content: Text(l.t('canvas.clearConfirm')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(l.t('notes.cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            child: Text(l.t('canvas.clear')),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _clear();
+  }
+
   void _clear() {
     if (widget.data.strokes.isEmpty) return;
-    _undoStack.add(_cloneStrokes(widget.data.strokes));
+    _pushUndo(_cloneStrokes(widget.data.strokes));
     _redoStack.clear();
     setState(() {
       widget.data.strokes.clear();
+      _bump();
     });
     widget.onChanged();
   }
@@ -404,10 +547,13 @@ class _NoteCanvasState extends State<NoteCanvas> {
                         _tool == _CanvasTool.pen &&
                         _selectedColor.toARGB32() == color.toARGB32(),
                     tooltip: l.t('canvas.pen'),
-                    onTap: () => setState(() {
-                      _tool = _CanvasTool.pen;
-                      _selectedColor = color;
-                    }),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _tool = _CanvasTool.pen;
+                        _selectedColor = color;
+                      });
+                    },
                   ),
                 _toolbarDivider(),
                 for (final width in _widths)
@@ -417,28 +563,31 @@ class _NoteCanvasState extends State<NoteCanvas> {
                     color: _tool == _CanvasTool.eraser
                         ? AppColors.onSurfaceVariant
                         : _selectedColor,
-                    onTap: () => setState(() => _selectedWidth = width),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _selectedWidth = width);
+                    },
                   ),
                 _toolbarDivider(),
                 _ToolbarIconButton(
                   icon: Icons.cleaning_services_rounded,
                   tooltip: l.t('canvas.eraser'),
                   active: _tool == _CanvasTool.eraser,
-                  onPressed: () => setState(() {
-                    _tool = _tool == _CanvasTool.eraser
+                  onPressed: () => _selectTool(
+                    _tool == _CanvasTool.eraser
                         ? _CanvasTool.pen
-                        : _CanvasTool.eraser;
-                  }),
+                        : _CanvasTool.eraser,
+                  ),
                 ),
                 _ToolbarIconButton(
                   icon: Icons.pan_tool_alt_rounded,
                   tooltip: l.t('canvas.pan'),
                   active: _tool == _CanvasTool.pan,
-                  onPressed: () => setState(() {
-                    _tool = _tool == _CanvasTool.pan
+                  onPressed: () => _selectTool(
+                    _tool == _CanvasTool.pan
                         ? _CanvasTool.pen
-                        : _CanvasTool.pan;
-                  }),
+                        : _CanvasTool.pan,
+                  ),
                 ),
                 _toolbarDivider(),
                 _ToolbarIconButton(
@@ -470,7 +619,9 @@ class _NoteCanvasState extends State<NoteCanvas> {
                 _ToolbarIconButton(
                   icon: Icons.delete_sweep_rounded,
                   tooltip: l.t('canvas.clear'),
-                  onPressed: widget.data.strokes.isNotEmpty ? _clear : null,
+                  onPressed: widget.data.strokes.isNotEmpty
+                      ? _confirmClear
+                      : null,
                 ),
                 _toolbarDivider(),
                 _ToolbarIconButton(
@@ -515,9 +666,7 @@ class _NoteCanvasState extends State<NoteCanvas> {
           children: [
             Positioned.fill(
               child: CustomPaint(
-                painter: _ViewportDotGridPainter(
-                  repaint: _transformController,
-                ),
+                painter: _ViewportDotGridPainter(repaint: _transformController),
                 child: const SizedBox.expand(),
               ),
             ),
@@ -530,20 +679,29 @@ class _NoteCanvasState extends State<NoteCanvas> {
                 maxScale: 4.0,
                 panEnabled: _tool == _CanvasTool.pan,
                 scaleEnabled: true,
-                onInteractionUpdate: (_) => setState(() {}),
                 child: SizedBox.fromSize(
                   size: _boardSize,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onPanStart: _tool == _CanvasTool.pan ? null : _onPanStart,
-                    onPanUpdate: _tool == _CanvasTool.pan ? null : _onPanUpdate,
-                    onPanEnd: _tool == _CanvasTool.pan ? null : _onPanEnd,
-                    child: CustomPaint(
-                      painter: _NoteCanvasPainter(
-                        strokes: widget.data.strokes,
-                        activeStroke: _activeStroke,
+                  child: MouseRegion(
+                    cursor: _tool == _CanvasTool.pan
+                        ? SystemMouseCursors.grab
+                        : SystemMouseCursors.precise,
+                    child: Listener(
+                      behavior: HitTestBehavior.opaque,
+                      onPointerDown: _onPointerDown,
+                      onPointerMove: _onPointerMove,
+                      onPointerUp: (event) =>
+                          _onPointerEnd(event, cancel: false),
+                      onPointerCancel: (event) =>
+                          _onPointerEnd(event, cancel: true),
+                      child: CustomPaint(
+                        painter: _NoteCanvasPainter(
+                          strokes: widget.data.strokes,
+                          activeStroke: _activeStroke,
+                          revision: _revision,
+                          repaint: _repaintTick,
+                        ),
+                        child: const SizedBox.expand(),
                       ),
-                      child: const SizedBox.expand(),
                     ),
                   ),
                 ),
@@ -559,7 +717,9 @@ class _NoteCanvasState extends State<NoteCanvas> {
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 14,
-                        color: AppColors.onSurfaceVariant.withValues(alpha: 0.55),
+                        color: AppColors.onSurfaceVariant.withValues(
+                          alpha: 0.55,
+                        ),
                       ),
                     ),
                   ),
@@ -580,7 +740,9 @@ class _NoteCanvasState extends State<NoteCanvas> {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.surfaceContainer.withValues(alpha: 0.88),
+                        color: AppColors.surfaceContainer.withValues(
+                          alpha: 0.88,
+                        ),
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                           color: AppColors.surfaceContainerHigh,
@@ -636,7 +798,9 @@ class _ColorDot extends StatelessWidget {
               color: color,
               shape: BoxShape.circle,
               border: Border.all(
-                color: selected ? AppColors.surfaceContainerLowest : Colors.transparent,
+                color: selected
+                    ? AppColors.surfaceContainerLowest
+                    : Colors.transparent,
                 width: 2,
               ),
               boxShadow: selected
@@ -854,23 +1018,30 @@ class _NoteCanvasPainter extends CustomPainter {
   _NoteCanvasPainter({
     required this.strokes,
     required this.activeStroke,
+    required this.revision,
+    super.repaint,
   });
 
   final List<CanvasStroke> strokes;
   final CanvasStroke? activeStroke;
+  final int revision;
 
   @override
   void paint(Canvas canvas, Size size) {
     for (final stroke in strokes) {
       _paintStroke(canvas, stroke);
     }
-    if (activeStroke != null) {
-      _paintStroke(canvas, activeStroke!);
+    final active = activeStroke;
+    if (active != null) {
+      _paintStroke(canvas, active);
     }
   }
 
   @override
-  bool shouldRepaint(covariant _NoteCanvasPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _NoteCanvasPainter oldDelegate) =>
+      oldDelegate.revision != revision ||
+      !identical(oldDelegate.strokes, strokes) ||
+      oldDelegate.activeStroke != activeStroke;
 }
 
 void _paintDotGrid(Canvas canvas, Size size, {double spacing = 22.0}) {
