@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:device_info_plus/device_info_plus.dart';
 
@@ -31,7 +32,9 @@ class DropleNetwork {
     try {
       _bindings.setDeviceName(resolved);
     } catch (_) {}
-    final rc = _bindings.networkStart();
+    final rc = _injected == null
+        ? await Isolate.run(() => DropleBindings.instance.networkStart())
+        : _bindings.networkStart();
     if (rc != 0) {
       throw StateError('drople_network_start gagal (kode $rc)');
     }

@@ -24,9 +24,30 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
   int _unseenFiles = 0;
   int _deletedCount = 0;
   bool _loading = true;
+  bool _searchOpen = false;
+  int _activeMatchIndex = 0;
+  final Map<String, GlobalKey> _messageKeys = {};
   final TextEditingController _messageController = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   late final FocusNode _messageFocus = FocusNode(onKeyEvent: _onMessageKey);
+  final FocusNode _searchFocus = FocusNode();
+
+  String get _searchQuery => _searchOpen ? _searchController.text.trim() : '';
+
+  List<PersonalChatMessage> get _matchedMessages {
+    final q = _searchQuery.toLowerCase();
+    if (q.isEmpty) return const [];
+    return _messages.where((m) {
+      if (m.text.toLowerCase().contains(q)) return true;
+      final name = m.attachmentName;
+      if (name != null && name.toLowerCase().contains(q)) return true;
+      return false;
+    }).toList();
+  }
+
+  GlobalKey _keyForMessage(String id) =>
+      _messageKeys.putIfAbsent(id, GlobalKey.new);
 
   @override
   void initState() {
@@ -75,6 +96,7 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
   }
 
   Future<void> _addFiles() async {
+    _dismissKeyboard();
     final picked = await FilePicker.pickFiles();
     if (picked.isEmpty) return;
     try {
@@ -89,7 +111,72 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
     }
   }
 
+  void _dismissKeyboard() {
+    if (_messageFocus.hasFocus) {
+      _messageFocus.unfocus();
+    }
+    if (_searchFocus.hasFocus) {
+      _searchFocus.unfocus();
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  void _openSearch() {
+    _dismissKeyboard();
+    setState(() => _searchOpen = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
+  void _closeSearch() {
+    _dismissKeyboard();
+    setState(() {
+      _searchOpen = false;
+      _activeMatchIndex = 0;
+      _searchController.clear();
+    });
+  }
+
+  void _onSearchChanged(String _) {
+    final matches = _matchedMessages;
+    setState(() {
+      _activeMatchIndex = matches.isEmpty ? 0 : matches.length - 1;
+    });
+    _scrollToActiveMatch();
+  }
+
+  void _stepSearchMatch(int delta) {
+    final matches = _matchedMessages;
+    if (matches.isEmpty) return;
+    setState(() {
+      _activeMatchIndex =
+          (_activeMatchIndex + delta + matches.length) % matches.length;
+    });
+    _scrollToActiveMatch();
+  }
+
+  void _scrollToActiveMatch() {
+    final matches = _matchedMessages;
+    if (matches.isEmpty) return;
+    final idx = _activeMatchIndex.clamp(0, matches.length - 1);
+    final targetId = matches[idx].id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _messageKeys[targetId]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 240),
+          alignment: 0.45,
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
   Future<void> _open(File file) async {
+    _dismissKeyboard();
     final result = await OpenFilex.open(file.path);
     if (!mounted) return;
     if (result.type != ResultType.done) _toast(result.message);
@@ -102,7 +189,6 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
     await PersonalChat.addMessage(text);
     await _load();
     _scrollToBottom();
-    if (mounted) _messageFocus.requestFocus();
   }
 
   KeyEventResult _onMessageKey(FocusNode node, KeyEvent event) {
@@ -124,6 +210,7 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
   }
 
   Future<void> _showFiles() async {
+    _dismissKeyboard();
     await PersonalChat.markFilesViewed();
     if (!mounted) return;
     setState(() => _unseenFiles = 0);
@@ -131,10 +218,12 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
       MaterialPageRoute<void>(builder: (_) => const PersonalChatFilesScreen()),
     );
     if (!mounted) return;
+    _dismissKeyboard();
     await _load();
   }
 
   Future<void> _showTrash() async {
+    _dismissKeyboard();
     await PersonalChat.markTrashViewed();
     if (!mounted) return;
     setState(() => _deletedCount = 0);
@@ -142,10 +231,12 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
       MaterialPageRoute<void>(builder: (_) => const PersonalChatTrashScreen()),
     );
     if (!mounted) return;
+    _dismissKeyboard();
     await _load();
   }
 
   Future<void> _showMessageActions(PersonalChatMessage message) async {
+    _dismissKeyboard();
     final l = context.l10n;
     await showModalBottomSheet<void>(
       context: context,
@@ -232,53 +323,200 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    final matches = _matchedMessages;
+    final hasQuery = _searchQuery.isNotEmpty;
+    final safeIndex = matches.isEmpty
+        ? 0
+        : _activeMatchIndex.clamp(0, matches.length - 1);
+    final activeMatchId = matches.isEmpty ? null : matches[safeIndex].id;
     return Scaffold(
       appBar: AppBar(
-        title: Text(l.t('peers.archiveTitle')),
-        actions: [
-          IconButton(
-            tooltip: l.t('personalChat.viewFiles'),
-            onPressed: _showFiles,
-            icon: Badge(
-              smallSize: 9,
-              backgroundColor: AppColors.danger,
-              isLabelVisible: _unseenFiles > 0,
-              child: const Icon(Icons.folder_outlined),
-            ),
-          ),
-          IconButton(
-            tooltip: l.t('personalChat.trashTitle'),
-            onPressed: _showTrash,
-            icon: Badge.count(
-              count: _deletedCount,
-              isLabelVisible: _deletedCount > 0,
-              backgroundColor: AppColors.amber,
-              textColor: Colors.black,
-              child: const Icon(Icons.delete_outline_rounded),
-            ),
-          ),
-          const SizedBox(width: 8),
-        ],
+        leading: _searchOpen
+            ? IconButton(
+                tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                onPressed: _closeSearch,
+                icon: const Icon(Icons.arrow_back_rounded),
+              )
+            : null,
+        title: _searchOpen
+            ? TextField(
+                controller: _searchController,
+                focusNode: _searchFocus,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                onChanged: _onSearchChanged,
+                onSubmitted: (_) => _stepSearchMatch(-1),
+                decoration: InputDecoration(
+                  hintText: l.t('personalChat.searchHint'),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  isDense: true,
+                ),
+              )
+            : Text(l.t('peers.archiveTitle')),
+        actions: _searchOpen
+            ? [
+                if (hasQuery)
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        matches.isEmpty
+                            ? '0/0'
+                            : '${safeIndex + 1}/${matches.length}',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: matches.isEmpty
+                              ? AppColors.amber
+                              : AppColors.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: l.t('personalChat.searchPrev'),
+                  onPressed: matches.isNotEmpty
+                      ? () => _stepSearchMatch(-1)
+                      : null,
+                  icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                ),
+                IconButton(
+                  tooltip: l.t('personalChat.searchNext'),
+                  onPressed: matches.isNotEmpty
+                      ? () => _stepSearchMatch(1)
+                      : null,
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                ),
+                if (_searchController.text.isNotEmpty)
+                  IconButton(
+                    onPressed: () {
+                      _searchController.clear();
+                      _onSearchChanged('');
+                    },
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                const SizedBox(width: 4),
+              ]
+            : [
+                IconButton(
+                  tooltip: l.t('personalChat.search'),
+                  onPressed: _openSearch,
+                  icon: const Icon(Icons.search_rounded),
+                ),
+                PopupMenuButton<String>(
+                  color: AppColors.surfaceContainer,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(
+                      color: AppColors.surfaceContainerHigh,
+                    ),
+                  ),
+                  icon: Badge(
+                    smallSize: 8,
+                    backgroundColor: _unseenFiles > 0
+                        ? AppColors.danger
+                        : AppColors.amber,
+                    isLabelVisible: _unseenFiles > 0 || _deletedCount > 0,
+                    child: const Icon(Icons.more_vert_rounded),
+                  ),
+                  onSelected: (value) {
+                    if (value == 'files') {
+                      _showFiles();
+                    } else if (value == 'trash') {
+                      _showTrash();
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    PopupMenuItem<String>(
+                      value: 'files',
+                      child: Row(
+                        children: [
+                          const Icon(Icons.folder_outlined, size: 20),
+                          const SizedBox(width: 12),
+                          Expanded(child: Text(l.t('personalChat.viewFiles'))),
+                          if (_unseenFiles > 0)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.danger,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '$_unseenFiles',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'trash',
+                      child: Row(
+                        children: [
+                          const Icon(Icons.delete_outline_rounded, size: 20),
+                          const SizedBox(width: 12),
+                          Expanded(child: Text(l.t('personalChat.trashTitle'))),
+                          if (_deletedCount > 0)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.amber,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '$_deletedCount',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.black,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 4),
+              ],
       ),
       body: SafeArea(
         child: Column(
           children: [
             Expanded(
-              child: Stack(
-                children: [
-                  const Positioned.fill(child: ChatDoodleBackground()),
-                  Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 900),
-                      child: _loading
-                          ? const Center(child: CircularProgressIndicator())
-                          : RefreshIndicator(
-                              onRefresh: _load,
-                              child: ListView(
-                                controller: _scrollController,
-                                reverse: _messages.isNotEmpty,
-                                physics:
-                                    const AlwaysScrollableScrollPhysics(),
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _dismissKeyboard,
+                child: Stack(
+                  children: [
+                    const Positioned.fill(child: ChatDoodleBackground()),
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 900),
+                        child: _loading
+                            ? const Center(child: CircularProgressIndicator())
+                            : RefreshIndicator(
+                                onRefresh: _load,
+                                child: ListView(
+                                  controller: _scrollController,
+                                  reverse: _messages.isNotEmpty,
+                                  cacheExtent: _searchOpen ? 4000 : null,
+                                  keyboardDismissBehavior:
+                                      ScrollViewKeyboardDismissBehavior.onDrag,
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
                                 padding: const EdgeInsets.fromLTRB(
                                   16,
                                   10,
@@ -307,7 +545,11 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                                       subtitle: l.t('personalChat.chatSubtitle'),
                                     ),
                                   ] else ...[
-                                    ..._chatEntries(l).reversed,
+                                    ..._chatEntries(
+                                      l,
+                                      _messages,
+                                      activeMatchId,
+                                    ).reversed,
                                     SectionHeader(
                                       title: l.t('personalChat.chatTitle'),
                                       subtitle: l.t('personalChat.chatSubtitle'),
@@ -316,9 +558,10 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                                 ],
                               ),
                             ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
             _composer(l),
@@ -328,10 +571,14 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
     );
   }
 
-  List<Widget> _chatEntries(L10n l) {
+  List<Widget> _chatEntries(
+    L10n l,
+    List<PersonalChatMessage> messages,
+    String? activeMatchId,
+  ) {
     final entries = <Widget>[];
     int? lastDay;
-    for (final message in _messages) {
+    for (final message in messages) {
       final date = DateTime.fromMillisecondsSinceEpoch(
         message.createdAt,
       ).toLocal();
@@ -341,7 +588,9 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
         entries.add(_dateSeparator(day, l));
         lastDay = dayKey;
       }
-      entries.add(_messageBubble(message));
+      entries.add(
+        _messageBubble(message, isActiveMatch: message.id == activeMatchId),
+      );
     }
     return entries;
   }
@@ -376,7 +625,10 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
     );
   }
 
-  Widget _messageBubble(PersonalChatMessage message) {
+  Widget _messageBubble(
+    PersonalChatMessage message, {
+    bool isActiveMatch = false,
+  }) {
     final theme = Theme.of(context);
     final attachmentFile = message.attachmentName == null
         ? null
@@ -385,6 +637,7 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
       DateTime.fromMillisecondsSinceEpoch(message.createdAt),
     ).format(context);
     return Align(
+      key: _keyForMessage(message.id),
       alignment: Alignment.centerRight,
       child: GestureDetector(
         onLongPress: () => _showMessageActions(message),
@@ -394,11 +647,14 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
           padding: const EdgeInsets.fromLTRB(14, 10, 12, 7),
           decoration: BoxDecoration(
             color: Color.alphaBlend(
-              AppColors.primary.withValues(alpha: 0.18),
+              AppColors.primary.withValues(alpha: isActiveMatch ? 0.26 : 0.18),
               AppColors.surfaceContainer,
             ),
             border: Border.all(
-              color: AppColors.primary.withValues(alpha: 0.22),
+              color: isActiveMatch
+                  ? AppColors.primary
+                  : AppColors.primary.withValues(alpha: 0.22),
+              width: isActiveMatch ? 1.8 : 1.0,
             ),
             borderRadius: const BorderRadius.only(
               topLeft: Radius.circular(18),
@@ -414,9 +670,10 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                 _attachmentCard(message.attachmentName!, attachmentFile),
               if (message.text.isNotEmpty) ...[
                 if (message.attachmentName != null) const SizedBox(height: 6),
-                Text(
+                _highlightedText(
                   message.text,
-                  style: theme.textTheme.bodyLarge?.copyWith(
+                  _searchQuery,
+                  theme.textTheme.bodyLarge?.copyWith(
                     color: AppColors.onSurface,
                   ),
                 ),
@@ -494,6 +751,7 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
   }
 
   Future<void> _showImagePreview(File file, String name) async {
+    _dismissKeyboard();
     await showDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.92),
@@ -544,14 +802,14 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
+                      _highlightedText(
                         name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
+                        _searchQuery,
+                        theme.textTheme.bodyMedium?.copyWith(
                           color: AppColors.onSurface,
                           fontWeight: FontWeight.w600,
                         ),
+                        maxLines: 2,
                       ),
                       const SizedBox(height: 3),
                       Text(
@@ -625,6 +883,7 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                   maxLines: 5,
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _sendMessage(),
+                  onTapOutside: (_) => _dismissKeyboard(),
                   decoration: InputDecoration(
                     hintText: l.t('personalChat.messageHint'),
                     filled: true,
@@ -655,8 +914,10 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
   @override
   void dispose() {
     _messageController.dispose();
+    _searchController.dispose();
     _scrollController.dispose();
     _messageFocus.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 }
@@ -671,6 +932,21 @@ class PersonalChatFilesScreen extends StatefulWidget {
 class _PersonalChatFilesScreenState extends State<PersonalChatFilesScreen> {
   List<File> _files = const [];
   bool _loading = true;
+  final TextEditingController _searchController = TextEditingController();
+
+  List<File> get _visibleFiles {
+    final q = _searchController.text.trim().toLowerCase();
+    if (q.isEmpty) return _files;
+    return _files
+        .where((f) => f.uri.pathSegments.last.toLowerCase().contains(q))
+        .toList();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -754,6 +1030,8 @@ class _PersonalChatFilesScreenState extends State<PersonalChatFilesScreen> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    final query = _searchController.text.trim();
+    final visible = _visibleFiles;
     return Scaffold(
       appBar: AppBar(title: Text(l.t('personalChat.viewFiles'))),
       body: SafeArea(
@@ -777,56 +1055,86 @@ class _PersonalChatFilesScreenState extends State<PersonalChatFilesScreen> {
                           'count': '${_files.length}',
                         }),
                       ),
-                      ..._files.map((file) {
-                        final name = file.uri.pathSegments.last;
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Material(
-                            color: AppColors.surfaceContainer,
-                            borderRadius: BorderRadius.circular(16),
-                            clipBehavior: Clip.antiAlias,
-                            child: ListTile(
-                              leading: _isImageFileName(name)
-                                  ? Container(
-                                      width: 42,
-                                      height: 42,
-                                      decoration: BoxDecoration(
-                                        color: Colors.white,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      clipBehavior: Clip.antiAlias,
-                                      child: Image.file(
-                                        file,
+                      TextField(
+                        controller: _searchController,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          hintText: l.t('personalChat.searchFilesHint'),
+                          prefixIcon: const Icon(Icons.search_rounded),
+                          suffixIcon: query.isEmpty
+                              ? null
+                              : IconButton(
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    setState(() {});
+                                  },
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (visible.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 28),
+                          child: Text(
+                            l.t('personalChat.searchFilesEmpty'),
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: AppColors.onSurfaceVariant),
+                          ),
+                        )
+                      else
+                        ...visible.map((file) {
+                          final name = file.uri.pathSegments.last;
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Material(
+                              color: AppColors.surfaceContainer,
+                              borderRadius: BorderRadius.circular(16),
+                              clipBehavior: Clip.antiAlias,
+                              child: ListTile(
+                                leading: _isImageFileName(name)
+                                    ? Container(
                                         width: 42,
                                         height: 42,
-                                        fit: BoxFit.cover,
-                                        cacheWidth: 128,
-                                        errorBuilder: (_, _, _) => Icon(
-                                          _icon(file),
-                                          color: AppColors.primary,
+                                        decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius: BorderRadius.circular(8),
                                         ),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: Image.file(
+                                          file,
+                                          width: 42,
+                                          height: 42,
+                                          fit: BoxFit.cover,
+                                          cacheWidth: 128,
+                                          errorBuilder: (_, _, _) => Icon(
+                                            _icon(file),
+                                            color: AppColors.primary,
+                                          ),
+                                        ),
+                                      )
+                                    : Icon(
+                                        _icon(file),
+                                        color: AppColors.primary,
                                       ),
-                                    )
-                                  : Icon(
-                                      _icon(file),
-                                      color: AppColors.primary,
-                                    ),
-                              title: Text(
-                                name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              subtitle: Text(_size(file.lengthSync())),
-                              onTap: () => _open(file),
-                              trailing: IconButton(
-                                tooltip: l.t('personalChat.delete'),
-                                onPressed: () => _delete(file),
-                                icon: const Icon(Icons.delete_outline_rounded),
+                                title: _highlightedText(
+                                  name,
+                                  query,
+                                  Theme.of(context).textTheme.bodyLarge,
+                                  maxLines: 1,
+                                ),
+                                subtitle: Text(_size(file.lengthSync())),
+                                onTap: () => _open(file),
+                                trailing: IconButton(
+                                  tooltip: l.t('personalChat.delete'),
+                                  onPressed: () => _delete(file),
+                                  icon: const Icon(Icons.delete_outline_rounded),
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      }),
+                          );
+                        }),
                     ],
                   ),
           ),
@@ -1100,6 +1408,54 @@ class _PersonalChatTrashScreenState extends State<PersonalChatTrashScreen> {
       ),
     );
   }
+}
+
+Widget _highlightedText(
+  String text,
+  String query,
+  TextStyle? style, {
+  int? maxLines,
+}) {
+  if (query.isEmpty) {
+    return Text(
+      text,
+      style: style,
+      maxLines: maxLines,
+      overflow: maxLines != null ? TextOverflow.ellipsis : null,
+    );
+  }
+  final lowerText = text.toLowerCase();
+  final lowerQuery = query.toLowerCase();
+  final spans = <TextSpan>[];
+  var start = 0;
+  while (true) {
+    final idx = lowerText.indexOf(lowerQuery, start);
+    if (idx < 0) {
+      if (start < text.length) {
+        spans.add(TextSpan(text: text.substring(start)));
+      }
+      break;
+    }
+    if (idx > start) {
+      spans.add(TextSpan(text: text.substring(start, idx)));
+    }
+    spans.add(
+      TextSpan(
+        text: text.substring(idx, idx + query.length),
+        style: TextStyle(
+          backgroundColor: AppColors.amber.withValues(alpha: 0.35),
+          color: AppColors.onSurface,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+    start = idx + query.length;
+  }
+  return Text.rich(
+    TextSpan(style: style, children: spans),
+    maxLines: maxLines,
+    overflow: maxLines != null ? TextOverflow.ellipsis : null,
+  );
 }
 
 bool _isImageFileName(String name) {

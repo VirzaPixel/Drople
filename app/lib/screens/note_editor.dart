@@ -7,6 +7,7 @@ import '../models/note.dart';
 import '../services/drople_core.dart';
 import '../theme/app_theme.dart';
 import '../widgets/markdown_editor.dart';
+import '../widgets/note_canvas.dart';
 
 class NoteEditorScreen extends StatefulWidget {
   const NoteEditorScreen({
@@ -27,9 +28,11 @@ class NoteEditorScreen extends StatefulWidget {
 class _NoteEditorScreenState extends State<NoteEditorScreen> {
   late final TextEditingController _title;
   late final MarkdownEditingController _content;
+  late final NoteCanvasData _canvasData;
   final FocusNode _contentFocus = FocusNode();
   Timer? _autoSave;
   bool _favorite = false;
+  bool _canvasMode = false;
   bool _dirty = false;
   bool _saved = false;
   bool _deleted = false;
@@ -43,11 +46,17 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     _favorite = (note?.isFavorite ?? 0) == 1;
     if (note != null) {
       final data = widget.core.getNote(note.id);
+      final parsed = splitNoteContent(data.content);
       _title = TextEditingController(text: data.title);
-      _content = MarkdownEditingController(text: data.content);
+      _content = MarkdownEditingController(text: parsed.text);
+      _canvasData = parsed.canvas;
+      if (parsed.text.trim().isEmpty && parsed.canvas.isNotEmpty) {
+        _canvasMode = true;
+      }
     } else {
       _title = TextEditingController();
       _content = MarkdownEditingController();
+      _canvasData = NoteCanvasData();
     }
     _title.addListener(_markDirty);
     _content.addListener(_markDirty);
@@ -64,17 +73,23 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   void _save() {
     if (_deleted) return;
     final title = _title.text.trim();
-    final content = _content.text;
-    if (title.isEmpty && content.trim().isEmpty) return;
+    final rawText = _content.text;
+    final existing = _noteId;
+    final isEmpty =
+        title.isEmpty && rawText.trim().isEmpty && _canvasData.strokes.isEmpty;
+    if (existing == null && isEmpty) {
+      return;
+    }
+    final resolvedTitle = title.isNotEmpty ? title : firstWordFromText(rawText);
+    final content = mergeNoteContent(rawText, _canvasData);
 
     try {
-      final existing = _noteId;
       if (existing == null) {
-        final id = widget.core.createNote(title, content);
+        final id = widget.core.createNote(resolvedTitle, content);
         _noteId = id;
         widget.core.setFavorite(id, _favorite);
       } else {
-        widget.core.updateNote(existing, title, content);
+        widget.core.updateNote(existing, resolvedTitle, content);
         widget.core.setFavorite(existing, _favorite);
       }
       _dirty = false;
@@ -383,36 +398,75 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                       margin: const EdgeInsets.symmetric(vertical: 14),
                       color: theme.colorScheme.outlineVariant,
                     ),
-                    Expanded(
-                      child: TextField(
-                        controller: _content,
-                        focusNode: _contentFocus,
-                        style: theme.textTheme.bodyLarge?.copyWith(
-                          fontSize: 17,
-                          height: 1.75,
-                          color: AppColors.onSurface,
-                        ),
-                        maxLines: null,
-                        expands: true,
-                        textAlignVertical: TextAlignVertical.top,
-                        decoration: InputDecoration(
-                          hintText: l.t('editor.contentHint'),
-                          hintStyle: theme.textTheme.bodyLarge?.copyWith(
-                            fontSize: 17,
-                            height: 1.75,
-                            color: AppColors.onSurfaceVariant.withValues(
-                              alpha: 0.9,
-                            ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: SegmentedButton<bool>(
+                        showSelectedIcon: false,
+                        style: ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          padding: const WidgetStatePropertyAll(
+                            EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                           ),
-                          filled: false,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          contentPadding: EdgeInsets.zero,
                         ),
+                        segments: [
+                          ButtonSegment<bool>(
+                            value: false,
+                            icon: const Icon(Icons.notes_rounded, size: 18),
+                            label: Text(l.t('editor.textMode')),
+                          ),
+                          ButtonSegment<bool>(
+                            value: true,
+                            icon: const Icon(Icons.draw_rounded, size: 18),
+                            label: Text(l.t('editor.canvasMode')),
+                          ),
+                        ],
+                        selected: {_canvasMode},
+                        onSelectionChanged: (selection) {
+                          final next = selection.first;
+                          if (next == _canvasMode) return;
+                          if (next) {
+                            FocusScope.of(context).unfocus();
+                          }
+                          setState(() => _canvasMode = next);
+                        },
                       ),
                     ),
-                    _formatBar(theme),
+                    Expanded(
+                      child: _canvasMode
+                          ? NoteCanvas(
+                              data: _canvasData,
+                              onChanged: _markDirty,
+                            )
+                          : TextField(
+                              controller: _content,
+                              focusNode: _contentFocus,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                fontSize: 17,
+                                height: 1.75,
+                                color: AppColors.onSurface,
+                              ),
+                              maxLines: null,
+                              expands: true,
+                              textAlignVertical: TextAlignVertical.top,
+                              decoration: InputDecoration(
+                                hintText: l.t('editor.contentHint'),
+                                hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                                  fontSize: 17,
+                                  height: 1.75,
+                                  color: AppColors.onSurfaceVariant.withValues(
+                                    alpha: 0.9,
+                                  ),
+                                ),
+                                filled: false,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                    ),
+                    if (!_canvasMode) _formatBar(theme),
                   ],
                 ),
               ),

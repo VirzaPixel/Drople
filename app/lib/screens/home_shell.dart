@@ -298,15 +298,17 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final Widget child;
     if (!_ready) {
-      return Scaffold(
+      child = Scaffold(
+        key: const ValueKey('splash'),
         backgroundColor: AppColors.background,
         body: SafeArea(child: _Splash(step: _bootstrapStep)),
       );
-    }
-    if (_error != null) {
+    } else if (_error != null) {
       final l = context.l10n;
-      return Scaffold(
+      child = Scaffold(
+        key: const ValueKey('error'),
         appBar: const AppHeader(),
         body: EmptyState(
           icon: Icons.error_outline_rounded,
@@ -327,68 +329,76 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           ),
         ),
       );
-    }
+    } else {
+      final pages = [
+        PeersScreen(network: _network, files: _files),
+        FilesScreen(files: _files, network: _network),
+        NotesScreen(core: _core),
+        BackupScreen(),
+      ];
 
-    final pages = [
-      PeersScreen(network: _network, files: _files),
-      FilesScreen(files: _files, network: _network),
-      NotesScreen(core: _core),
-      BackupScreen(),
-    ];
-
-    final l = context.l10n;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 900;
-        final body = Column(
-          children: [
-            if (_networkWarning) _warningBanner(context),
-            Expanded(
-              child: IndexedStack(index: _index, children: pages),
-            ),
-          ],
-        );
-
-        if (!wide) {
-          return Scaffold(
-            appBar: const AppHeader(),
-            body: body,
-            bottomNavigationBar: AppBottomNav(
-              items: [
-                for (final d in _destinations.take(3))
-                  NavItemData(
-                    d.icon,
-                    l.t(d.label),
-                    selectedIcon: d.selectedIcon,
-                  ),
-              ],
-              currentIndex: _index <= 2 ? _index : 0,
-              onTap: _selectDestination,
-            ),
-          );
-        }
-
-        return Scaffold(
-          appBar: const AppHeader(),
-          body: Row(
+      final l = context.l10n;
+      child = LayoutBuilder(
+        key: const ValueKey('shell'),
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 900;
+          final body = Column(
             children: [
-              AppSideNav(
+              if (_networkWarning) _warningBanner(context),
+              Expanded(
+                child: IndexedStack(index: _index, children: pages),
+              ),
+            ],
+          );
+
+          if (!wide) {
+            return Scaffold(
+              appBar: const AppHeader(),
+              body: body,
+              bottomNavigationBar: AppBottomNav(
                 items: [
-                  for (final d in _destinations)
+                  for (final d in _destinations.take(3))
                     NavItemData(
                       d.icon,
                       l.t(d.label),
                       selectedIcon: d.selectedIcon,
                     ),
                 ],
-                currentIndex: _index,
+                currentIndex: _index <= 2 ? _index : 0,
                 onTap: _selectDestination,
               ),
-              Expanded(child: body),
-            ],
-          ),
-        );
-      },
+            );
+          }
+
+          return Scaffold(
+            appBar: const AppHeader(),
+            body: Row(
+              children: [
+                AppSideNav(
+                  items: [
+                    for (final d in _destinations)
+                      NavItemData(
+                        d.icon,
+                        l.t(d.label),
+                        selectedIcon: d.selectedIcon,
+                      ),
+                  ],
+                  currentIndex: _index,
+                  onTap: _selectDestination,
+                ),
+                Expanded(child: body),
+              ],
+            ),
+          );
+        },
+      );
+    }
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 340),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      child: child,
     );
   }
 
@@ -464,51 +474,87 @@ class _Splash extends StatefulWidget {
   State<_Splash> createState() => _SplashState();
 }
 
-class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
+class _SplashState extends State<_Splash> with TickerProviderStateMixin {
   late final AnimationController _pulseController;
   late final Animation<double> _logoScale;
+  late final AnimationController _springController;
+  Offset _dragOffset = Offset.zero;
+  Offset _releaseOffset = Offset.zero;
+
+  static const double _maxPanOffset = 10.0;
 
   @override
   void initState() {
     super.initState();
     _pulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 380),
+      duration: const Duration(milliseconds: 420),
     );
     _logoScale = TweenSequence<double>([
       TweenSequenceItem(
         tween: Tween(
           begin: 1.0,
-          end: 0.94,
+          end: 0.93,
         ).chain(CurveTween(curve: Curves.easeOut)),
-        weight: 28,
+        weight: 26,
       ),
       TweenSequenceItem(
         tween: Tween(
-          begin: 0.94,
-          end: 1.03,
+          begin: 0.93,
+          end: 1.04,
         ).chain(CurveTween(curve: Curves.easeOutCubic)),
-        weight: 40,
+        weight: 42,
       ),
       TweenSequenceItem(
         tween: Tween(
-          begin: 1.03,
+          begin: 1.04,
           end: 1.0,
         ).chain(CurveTween(curve: Curves.easeInOut)),
         weight: 32,
       ),
     ]).animate(_pulseController);
+
+    _springController =
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 320),
+        )..addListener(() {
+          final t = Curves.easeOutBack.transform(_springController.value);
+          setState(() {
+            _dragOffset = Offset.lerp(_releaseOffset, Offset.zero, t)!;
+          });
+        });
   }
 
   @override
   void dispose() {
     _pulseController.dispose();
+    _springController.dispose();
     super.dispose();
   }
 
   void _handleLogoTap() {
     HapticFeedback.selectionClick();
     _pulseController.forward(from: 0);
+  }
+
+  void _handlePanStart(DragStartDetails _) {
+    _springController.stop();
+  }
+
+  void _handlePanUpdate(DragUpdateDetails details) {
+    final next = _dragOffset + details.delta * 0.45;
+    final distance = next.distance;
+    final clamped = distance > _maxPanOffset
+        ? next * (_maxPanOffset / distance)
+        : next;
+    setState(() => _dragOffset = clamped);
+  }
+
+  void _handlePanEnd([DragEndDetails? _]) {
+    if (_dragOffset == Offset.zero) return;
+    _releaseOffset = _dragOffset;
+    _springController.forward(from: 0);
   }
 
   String _stepLabel(L10n l) => switch (widget.step) {
@@ -547,9 +593,13 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _handleLogoTap,
+                onPanStart: _handlePanStart,
+                onPanUpdate: _handlePanUpdate,
+                onPanEnd: _handlePanEnd,
+                onPanCancel: _handlePanEnd,
                 child: SizedBox(
-                  width: 112,
-                  height: 112,
+                  width: 164,
+                  height: 164,
                   child: AnimatedBuilder(
                     animation: _pulseController,
                     builder: (context, child) {
@@ -558,44 +608,45 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
                           _pulseController.isAnimating || (t > 0 && t < 1);
                       final rippleProgress = Curves.easeOutCubic.transform(t);
                       final ringBoost = isPulsing ? (1.0 - t) : 0.0;
+                      final tilt = Matrix4.identity()
+                        ..setEntry(3, 2, 0.0014)
+                        ..rotateX(-_dragOffset.dy * 0.012)
+                        ..rotateY(_dragOffset.dx * 0.012);
                       return Stack(
                         alignment: Alignment.center,
                         children: [
-                          if (isPulsing)
-                            Transform.scale(
-                              scale: 1.0 + (0.38 * rippleProgress),
+                          CustomPaint(
+                            size: const Size.square(164),
+                            painter: _RadarRingsPainter(
+                              rippleProgress: isPulsing ? rippleProgress : null,
+                              rippleAlpha: 1.0 - t,
+                            ),
+                          ),
+                          Transform.translate(
+                            offset: _dragOffset,
+                            child: Transform(
+                              alignment: Alignment.center,
+                              transform: tilt,
                               child: Container(
                                 width: 94,
                                 height: 94,
                                 decoration: BoxDecoration(
+                                  color: AppColors.surfaceContainer.withValues(
+                                    alpha: 0.88 + (0.12 * ringBoost),
+                                  ),
                                   borderRadius: BorderRadius.circular(28),
                                   border: Border.all(
                                     color: AppColors.primary.withValues(
-                                      alpha: 0.45 * (1.0 - t),
+                                      alpha: 0.24 + (0.48 * ringBoost),
                                     ),
-                                    width: 1.5,
                                   ),
                                 ),
-                              ),
-                            ),
-                          Container(
-                            width: 94,
-                            height: 94,
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceContainer.withValues(
-                                alpha: 0.78 + (0.22 * ringBoost),
-                              ),
-                              borderRadius: BorderRadius.circular(28),
-                              border: Border.all(
-                                color: AppColors.primary.withValues(
-                                  alpha: 0.22 + (0.48 * ringBoost),
+                                alignment: Alignment.center,
+                                child: Transform.scale(
+                                  scale: _logoScale.value,
+                                  child: child,
                                 ),
                               ),
-                            ),
-                            alignment: Alignment.center,
-                            child: Transform.scale(
-                              scale: _logoScale.value,
-                              child: child,
                             ),
                           ),
                         ],
@@ -605,7 +656,7 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
                   ),
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 8),
               Text(
                 'Drople',
                 style: theme.textTheme.headlineMedium?.copyWith(
@@ -668,6 +719,43 @@ class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
       ),
     );
   }
+}
+
+class _RadarRingsPainter extends CustomPainter {
+  const _RadarRingsPainter({this.rippleProgress, this.rippleAlpha = 0});
+
+  final double? rippleProgress;
+  final double rippleAlpha;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final innerPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..color = AppColors.primary.withValues(alpha: 0.14);
+    final outerPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..color = AppColors.primary.withValues(alpha: 0.07);
+
+    canvas.drawCircle(center, 60, innerPaint);
+    canvas.drawCircle(center, 78, outerPaint);
+
+    if (rippleProgress != null) {
+      final radius = 48 + (32 * rippleProgress!);
+      final ripplePaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = AppColors.primary.withValues(alpha: 0.45 * rippleAlpha);
+      canvas.drawCircle(center, radius, ripplePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RadarRingsPainter oldDelegate) =>
+      oldDelegate.rippleProgress != rippleProgress ||
+      oldDelegate.rippleAlpha != rippleAlpha;
 }
 
 class _Destination {

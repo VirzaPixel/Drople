@@ -250,6 +250,29 @@ class L10n {
     ),
     'personalChat.copyText': ('Salin teks', 'Copy text'),
     'personalChat.copied': ('Teks disalin', 'Text copied'),
+    'personalChat.search': ('Cari pesan', 'Search messages'),
+    'personalChat.searchHint': (
+      'Cari chat atau nama file...',
+      'Search chats or file names...',
+    ),
+    'personalChat.searchEmpty': (
+      'Tidak ada pesan atau file yang cocok',
+      'No matching messages or files',
+    ),
+    'personalChat.searchResults': (
+      '{count} hasil ditemukan',
+      '{count} results found',
+    ),
+    'personalChat.searchFilesHint': (
+      'Cari nama file...',
+      'Search file names...',
+    ),
+    'personalChat.searchFilesEmpty': (
+      'Tidak ada file yang cocok',
+      'No matching files',
+    ),
+    'personalChat.searchPrev': ('Hasil sebelumnya', 'Previous match'),
+    'personalChat.searchNext': ('Hasil berikutnya', 'Next match'),
     'peers.pairRequestTitle': ('Permintaan koneksi', 'Connection request'),
     'peers.pairRequestMessage': (
       '{device} ingin terhubung ke perangkat ini. Izinkan koneksi?',
@@ -488,6 +511,23 @@ class L10n {
     'editor.placeholder': ('teks', 'text'),
     'editor.favoriteOn': ('Hapus dari favorit', 'Remove from favorites'),
     'editor.favoriteOff': ('Tandai favorit', 'Mark as favorite'),
+    'editor.textMode': ('Teks', 'Text'),
+    'editor.canvasMode': ('Kanvas', 'Canvas'),
+    'canvas.pen': ('Pena', 'Pen'),
+    'canvas.eraser': ('Penghapus', 'Eraser'),
+    'canvas.undo': ('Urungkan', 'Undo'),
+    'canvas.redo': ('Ulangi', 'Redo'),
+    'canvas.clear': ('Bersihkan', 'Clear'),
+    'canvas.pan': ('Geser papan', 'Pan board'),
+    'canvas.zoomIn': ('Perbesar', 'Zoom in'),
+    'canvas.zoomOut': ('Perkecil', 'Zoom out'),
+    'canvas.resetZoom': ('Reset posisi', 'Reset view'),
+    'canvas.expand': ('Perluas ke Smartboard', 'Expand to Smartboard'),
+    'canvas.collapse': ('Kecilkan', 'Exit fullscreen'),
+    'canvas.hint': (
+      'Gambar atau tulis catatan dengan sentuhan/mouse',
+      'Draw or write notes with touch or mouse',
+    ),
     'qr.title': ('Pindai QR Drople', 'Scan Drople QR'),
     'qr.cameraError': ('Kamera tidak dapat digunakan', 'Camera unavailable'),
     'qr.cameraHint': (

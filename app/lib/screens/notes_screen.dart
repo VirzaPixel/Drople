@@ -8,6 +8,7 @@ import '../models/note.dart';
 import '../services/drople_core.dart';
 import '../theme/app_theme.dart';
 import '../widgets/markdown_editor.dart';
+import '../widgets/note_canvas.dart';
 import '../widgets/ui.dart';
 import 'note_editor.dart';
 
@@ -25,6 +26,7 @@ class NotesScreen extends StatefulWidget {
 class _NotesScreenState extends State<NotesScreen> {
   final _search = TextEditingController();
   List<NoteSummary> _notes = const [];
+  Map<String, ({String text, NoteCanvasData canvas})> _parsedNotes = {};
   _NoteFilter _filter = _NoteFilter.all;
   Timer? _ticker;
   String _lastSignature = '';
@@ -48,8 +50,18 @@ class _NotesScreenState extends State<NotesScreen> {
           .join('|');
       if (silent && signature == _lastSignature) return;
       _lastSignature = signature;
+      final parsed = <String, ({String text, NoteCanvasData canvas})>{};
+      for (final n in notes) {
+        try {
+          final data = widget.core.getNote(n.id);
+          parsed[n.id] = splitNoteContent(data.content);
+        } catch (_) {}
+      }
       if (!mounted) return;
-      setState(() => _notes = notes);
+      setState(() {
+        _notes = notes;
+        _parsedNotes = parsed;
+      });
     } catch (_) {}
   }
 
@@ -62,8 +74,9 @@ class _NotesScreenState extends State<NotesScreen> {
       };
       if (!matchFilter) return false;
       if (query.isEmpty) return true;
+      final parsedText = _parsedNotes[note.id]?.text ?? stripMarkdown(note.preview);
       return note.title.toLowerCase().contains(query) ||
-          note.preview.toLowerCase().contains(query);
+          parsedText.toLowerCase().contains(query);
     }).toList();
   }
 
@@ -81,7 +94,8 @@ class _NotesScreenState extends State<NotesScreen> {
     final l = context.l10n;
     try {
       final data = widget.core.getNote(note.id);
-      await Clipboard.setData(ClipboardData(text: data.content));
+      final textOnly = splitNoteContent(data.content).text;
+      await Clipboard.setData(ClipboardData(text: textOnly));
       if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
@@ -304,10 +318,14 @@ class _NotesScreenState extends State<NotesScreen> {
 
   Widget _noteCard(ThemeData theme, NoteSummary note) {
     final l = context.l10n;
-    final title = note.title.trim().isEmpty
-        ? l.t('notes.untitled')
-        : note.title.trim();
-    final preview = stripMarkdown(note.preview);
+    final parsed = _parsedNotes[note.id];
+    final preview = stripMarkdown(parsed?.text ?? note.preview);
+    final fallbackTitle = firstWordFromText(preview);
+    final title = note.title.trim().isNotEmpty
+        ? note.title.trim()
+        : (fallbackTitle.isNotEmpty ? fallbackTitle : l.t('notes.untitled'));
+    final canvasData = parsed?.canvas;
+    final hasCanvas = canvasData != null && canvasData.isNotEmpty;
     final favorite = note.isFavorite == 1;
 
     return Pressable(
@@ -381,7 +399,9 @@ class _NotesScreenState extends State<NotesScreen> {
             Expanded(
               child: Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(11),
+                padding: hasCanvas
+                    ? EdgeInsets.zero
+                    : const EdgeInsets.all(11),
                 decoration: BoxDecoration(
                   color: AppColors.surfaceContainerLowest,
                   borderRadius: BorderRadius.circular(10),
@@ -391,17 +411,50 @@ class _NotesScreenState extends State<NotesScreen> {
                     ),
                   ),
                 ),
-                child: Text(
-                  preview.isEmpty ? l.t('notes.emptyPreview') : preview,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: preview.isEmpty
-                        ? theme.colorScheme.outline
-                        : theme.colorScheme.onSurfaceVariant,
-                    height: 1.55,
-                  ),
-                ),
+                clipBehavior: Clip.antiAlias,
+                child: hasCanvas
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: NoteCanvasPreview(data: canvasData),
+                          ),
+                          if (preview.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  top: BorderSide(
+                                    color: AppColors.surfaceContainerHigh
+                                        .withValues(alpha: 0.6),
+                                  ),
+                                ),
+                              ),
+                              child: Text(
+                                preview,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                        ],
+                      )
+                    : Text(
+                        preview.isEmpty ? l.t('notes.emptyPreview') : preview,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: preview.isEmpty
+                              ? theme.colorScheme.outline
+                              : theme.colorScheme.onSurfaceVariant,
+                          height: 1.55,
+                        ),
+                      ),
               ),
             ),
             const SizedBox(height: 9),

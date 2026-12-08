@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path_provider/path_provider.dart';
 
@@ -18,7 +19,9 @@ class DropleCore {
     if (_initialized) return;
     final dir = await getApplicationSupportDirectory();
     final dbPath = '${dir.path}${Platform.pathSeparator}drople.db';
-    final rc = _bindings.init(dbPath);
+    final rc = _injected == null
+        ? await Isolate.run(() => DropleBindings.instance.init(dbPath))
+        : _bindings.init(dbPath);
     if (rc != 0) {
       throw StateError('drople_init gagal (kode $rc)');
     }
