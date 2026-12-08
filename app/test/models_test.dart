@@ -4,6 +4,7 @@ import 'package:drople/models/backup_item.dart';
 import 'package:drople/models/file_transfer.dart';
 import 'package:drople/models/note.dart';
 import 'package:drople/models/peer.dart';
+import 'package:drople/services/device_profile.dart';
 
 void main() {
   group('Models roundtrip', () {
@@ -19,6 +20,15 @@ void main() {
       expect(note.title, 'Catatan Rapat');
       expect(note.isSynced, isTrue);
       expect(note.isPending, isFalse);
+    });
+
+    test('advertisedDeviceName keeps system name without custom name', () {
+      expect(advertisedDeviceName('Ubuntu 24.04 LTS'), 'Ubuntu 24.04 LTS');
+      expect(
+        advertisedDeviceName('mivi-pc · Ubuntu 24.04 LTS', 'Andi'),
+        'Andi · mivi-pc · Ubuntu 24.04 LTS',
+      );
+      expect(advertisedDeviceName('Ubuntu', 'Ubuntu'), 'Ubuntu');
     });
 
     test('PeerEntry parse json with fingerprint', () {
@@ -38,6 +48,7 @@ void main() {
       expect(peer.paired, isTrue);
       expect(peer.connecting, isFalse);
       expect(peer.statusText, 'Terhubung');
+      expect(peer.displayName, 'Device-A');
     });
 
     test('FileTransferItem percent calculation', () {

@@ -10,13 +10,15 @@ class ChatDoodleBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _DoodlePainter(
-        base: AppColors.background,
-        ink: AppColors.onSurfaceVariant.withValues(alpha: 0.06),
-        accent: AppColors.primary.withValues(alpha: 0.045),
+    return ClipRect(
+      child: CustomPaint(
+        painter: _DoodlePainter(
+          base: AppColors.background,
+          ink: AppColors.onSurfaceVariant.withValues(alpha: 0.13),
+          accent: AppColors.primary.withValues(alpha: 0.11),
+        ),
+        child: const SizedBox.expand(),
       ),
-      child: const SizedBox.expand(),
     );
   }
 }
@@ -32,7 +34,7 @@ class _DoodlePainter extends CustomPainter {
   final Color ink;
   final Color accent;
 
-  static const double _tile = 108;
+  static const double _tile = 64;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -43,12 +45,12 @@ class _DoodlePainter extends CustomPainter {
     for (var row = 0; row < rows; row++) {
       for (var col = 0; col < cols; col++) {
         final seed = (row * 7919 + col * 104729) & 0x7fffffff;
-        final kind = seed % 11;
+        final kind = seed % 16;
         final color = kind % 4 == 0 ? accent : ink;
         final paint = Paint()
           ..color = color
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.35
+          ..strokeWidth = 1.5
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round
           ..isAntiAlias = true;
@@ -57,12 +59,13 @@ class _DoodlePainter extends CustomPainter {
           ..style = PaintingStyle.fill
           ..isAntiAlias = true;
 
+        final stagger = row.isOdd ? _tile * 0.35 : 0.0;
         final dx =
-            col * _tile + _rand(seed + 1) * _tile * 0.55 + _tile * 0.18;
+            col * _tile + stagger + _rand(seed + 1) * _tile * 0.5 + _tile * 0.15;
         final dy =
-            row * _tile + _rand(seed + 2) * _tile * 0.55 + _tile * 0.18;
+            row * _tile + _rand(seed + 2) * _tile * 0.5 + _tile * 0.15;
         final angle = (_rand(seed + 3) - 0.5) * 0.9;
-        final scale = 0.78 + _rand(seed + 4) * 0.5;
+        final scale = 0.72 + _rand(seed + 4) * 0.42;
 
         canvas.save();
         canvas.translate(dx, dy);
@@ -96,6 +99,16 @@ class _DoodlePainter extends CustomPainter {
         _camera(canvas, paint);
       case 9:
         _cloud(canvas, paint);
+      case 10:
+        _chatBubble(canvas, paint);
+      case 11:
+        _lightning(canvas, paint);
+      case 12:
+        _moon(canvas, paint);
+      case 13:
+        _leaf(canvas, paint);
+      case 14:
+        _headphones(canvas, paint);
       default:
         _sparkle(canvas, paint);
     }
@@ -232,6 +245,80 @@ class _DoodlePainter extends CustomPainter {
     canvas.drawLine(const Offset(-9, 0), const Offset(9, 0), paint);
     canvas.drawLine(const Offset(-4, -4), const Offset(4, 4), paint);
     canvas.drawLine(const Offset(4, -4), const Offset(-4, 4), paint);
+  }
+
+  void _chatBubble(Canvas canvas, Paint paint) {
+    final path = Path()
+      ..moveTo(-7, -6)
+      ..lineTo(7, -6)
+      ..quadraticBezierTo(9, -6, 9, -4)
+      ..lineTo(9, 3)
+      ..quadraticBezierTo(9, 5, 7, 5)
+      ..lineTo(-2, 5)
+      ..lineTo(-6, 9)
+      ..lineTo(-5, 5)
+      ..lineTo(-7, 5)
+      ..quadraticBezierTo(-9, 5, -9, 3)
+      ..lineTo(-9, -4)
+      ..quadraticBezierTo(-9, -6, -7, -6)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
+  void _lightning(Canvas canvas, Paint paint) {
+    final path = Path()
+      ..moveTo(2, -9)
+      ..lineTo(-5, 1)
+      ..lineTo(0, 1)
+      ..lineTo(-2, 9)
+      ..lineTo(5, -1)
+      ..lineTo(0, -1)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
+  void _moon(Canvas canvas, Paint paint) {
+    final path = Path()
+      ..moveTo(2, -8)
+      ..cubicTo(-6, -8, -8, 2, -2, 7)
+      ..cubicTo(2, 9, 6, 8, 8, 5)
+      ..cubicTo(2, 6, -2, 1, 2, -8)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
+  void _leaf(Canvas canvas, Paint paint) {
+    final path = Path()
+      ..moveTo(-7, 6)
+      ..cubicTo(-8, -4, 0, -9, 8, -7)
+      ..cubicTo(8, 2, 2, 8, -7, 6)
+      ..close();
+    canvas.drawPath(path, paint);
+    canvas.drawLine(const Offset(-7, 6), const Offset(3, -3), paint);
+  }
+
+  void _headphones(Canvas canvas, Paint paint) {
+    canvas.drawArc(
+      Rect.fromCircle(center: const Offset(0, 1), radius: 7.5),
+      math.pi,
+      math.pi,
+      false,
+      paint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-9, 1, 3.5, 6),
+        const Radius.circular(1.5),
+      ),
+      paint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(5.5, 1, 3.5, 6),
+        const Radius.circular(1.5),
+      ),
+      paint,
+    );
   }
 
   static double _rand(int seed) {

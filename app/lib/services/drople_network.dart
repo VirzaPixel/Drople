@@ -6,6 +6,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import '../ffi/drople_bindings.dart';
 import '../models/peer.dart';
 import 'background_service.dart';
+import 'device_profile.dart';
 
 /// Wrapper jaringan P2P. Satu instance global dipakai seluruh aplikasi agar
 /// koneksi peer tidak terputus saat berpindah halaman.
@@ -25,10 +26,7 @@ class DropleNetwork {
 
   Future<void> start({String? name}) async {
     if (_started) return;
-    final custom = name?.trim();
-    final resolved = (custom == null || custom.isEmpty)
-        ? await _detectDeviceName()
-        : custom;
+    final resolved = await _resolveAdvertisedName(name);
     _deviceName = resolved;
     try {
       _bindings.setDeviceName(resolved);
@@ -39,6 +37,30 @@ class DropleNetwork {
     }
     _started = true;
     await DropleBackgroundService.start();
+  }
+
+  /// Memperbarui nama yang terlihat perangkat lain. Jaringan di-restart
+  /// supaya identify/mDNS ikut memakai nama baru.
+  Future<void> applyAdvertisedName({String? customName}) async {
+    final resolved = await _resolveAdvertisedName(
+      advertisedDeviceName(await _detectDeviceName(), customName),
+    );
+    _deviceName = resolved;
+    try {
+      _bindings.setDeviceName(resolved);
+    } catch (_) {}
+    if (!_started) return;
+    await stop();
+    await start(name: resolved);
+  }
+
+  Future<String> _resolveAdvertisedName(String? name) async {
+    final custom = name?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    return advertisedDeviceName(
+      await _detectDeviceName(),
+      DeviceProfile.instance.customName,
+    );
   }
 
   Future<void> stop() async {
@@ -76,7 +98,15 @@ class DropleNetwork {
       if (Platform.isLinux) {
         final linux = await info.linuxInfo;
         final pretty = linux.prettyName.trim();
+        final host = Platform.localHostname.trim();
+        if (pretty.isNotEmpty &&
+            host.isNotEmpty &&
+            host.toLowerCase() != 'localhost' &&
+            !pretty.toLowerCase().contains(host.toLowerCase())) {
+          return '$host · $pretty';
+        }
         if (pretty.isNotEmpty) return pretty;
+        if (host.isNotEmpty) return host;
       }
     } catch (_) {}
     final host = Platform.localHostname.trim();

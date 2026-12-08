@@ -54,6 +54,13 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_notes_updated_at ON notes(updated_at);
 CREATE INDEX IF NOT EXISTS idx_file_transfers_status ON file_transfers(status);
 CREATE INDEX IF NOT EXISTS idx_peers_last_seen ON peers(last_seen);
@@ -321,6 +328,31 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
 
 pub fn delete_setting(conn: &Connection, key: &str) -> Result<()> {
     conn.execute("DELETE FROM settings WHERE key = ?1", params![key])?;
+    Ok(())
+}
+
+pub const LOCAL_USER_ID: &str = "local";
+
+pub fn get_user_name(conn: &Connection) -> Result<Option<String>> {
+    let name = conn
+        .query_row(
+            "SELECT name FROM users WHERE id = ?1",
+            params![LOCAL_USER_ID],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(name.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+}
+
+pub fn set_user_name(conn: &Connection, name: &str) -> Result<()> {
+    let cleaned: String = name.trim().chars().take(48).collect();
+    let now = now_millis();
+    conn.execute(
+        "INSERT INTO users (id, name, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?3)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at",
+        params![LOCAL_USER_ID, cleaned, now],
+    )?;
     Ok(())
 }
 
@@ -814,5 +846,17 @@ mod tests {
         assert!(column_exists(&conn, "notes", "sync_status").unwrap());
         assert!(column_exists(&conn, "file_transfers", "progress").unwrap());
         assert!(column_exists(&conn, "peers", "fingerprint").unwrap());
+    }
+
+    #[test]
+    fn user_name_crud_in_users_table() {
+        let conn = conn();
+        assert_eq!(get_user_name(&conn).unwrap(), None);
+
+        set_user_name(&conn, "  Budi Santoso  ").unwrap();
+        assert_eq!(get_user_name(&conn).unwrap().as_deref(), Some("Budi Santoso"));
+
+        set_user_name(&conn, "   ").unwrap();
+        assert_eq!(get_user_name(&conn).unwrap(), None);
     }
 }

@@ -12,81 +12,23 @@ import '../models/peer.dart';
 import '../services/background_service.dart';
 import '../services/drople_file.dart';
 import '../services/drople_network.dart';
-import '../services/my_file_gua.dart';
+import '../services/personal_chat.dart';
 import '../theme/app_theme.dart';
 import '../widgets/qr_scanner_screen.dart';
 import '../widgets/ui.dart';
 import 'diagnostics_screen.dart';
-import 'my_file_gua_screen.dart';
+import 'personal_chat_screen.dart';
 
 IconData _peerIconFor(PeerEntry peer) {
-  final platform = peer.platform.toLowerCase();
-  if (platform.contains('android') || platform == 'ios') {
-    return Icons.phone_android_rounded;
-  }
-  if (platform == 'linux' || platform == 'macos' || platform == 'windows') {
-    return Icons.laptop_rounded;
-  }
-
-  final name = peer.name.toLowerCase();
-  bool hasName(List<String> keys) => keys.any(name.contains);
-
-  if (hasName([
-    'macbook',
-    'imac',
-    'thinkpad',
-    'laptop',
-    'notebook',
-    'desktop',
-    'ubuntu',
-    'debian',
-    'fedora',
-    'linux',
-    'mint',
-    'manjaro',
-    'opensuse',
-    'kali',
-    'zorin',
-    'elementary',
-    'raspberry',
-    'windows',
-    'pc',
-    'workstation',
-    'server',
-    'lenovo',
-    'dell',
-    'asus',
-    'acer',
-    'msi',
-    'toshiba',
-    'surface',
-  ])) {
-    return Icons.laptop_rounded;
-  }
-  if (hasName([
-    'iphone',
-    'ipad',
-    'galaxy',
-    'pixel',
-    'android',
-    'phone',
-    'redmi',
-    'poco',
-    'xiaomi',
-    'oppo',
-    'vivo',
-    'realme',
-    'infinix',
-    'tecno',
-    'oneplus',
-    'motorola',
-    'huawei',
-    'honor',
-    'sm-',
-  ])) {
-    return Icons.phone_android_rounded;
-  }
+  if (peer.looksLikePhone) return Icons.phone_android_rounded;
+  if (peer.looksLikeComputer) return Icons.laptop_rounded;
   return Icons.devices_other_rounded;
+}
+
+String _peerKindLabel(L10n l, PeerEntry peer) {
+  if (peer.looksLikePhone) return l.t('peers.kindPhone');
+  if (peer.looksLikeComputer) return l.t('peers.kindComputer');
+  return l.t('peers.kindOther');
 }
 
 class PeersScreen extends StatefulWidget {
@@ -111,7 +53,7 @@ class _PeersScreenState extends State<PeersScreen> {
   final Set<String> _approvalDialogs = {};
   final Map<String, BuildContext> _approvalContexts = {};
   Set<String> _pendingApprovalIds = {};
-  MyFileGuaMessage? _lastChatMessage;
+  PersonalChatMessage? _lastChatMessage;
   int _chatUnseenFiles = 0;
 
   @override
@@ -125,11 +67,11 @@ class _PeersScreenState extends State<PeersScreen> {
   Future<void> _loadChatPreview() async {
     try {
       final results = await Future.wait([
-        MyFileGua.listMessages(),
-        MyFileGua.unseenFileCount(),
+        PersonalChat.listMessages(),
+        PersonalChat.unseenFileCount(),
       ]);
       if (!mounted) return;
-      final messages = results[0] as List<MyFileGuaMessage>;
+      final messages = results[0] as List<PersonalChatMessage>;
       setState(() {
         _lastChatMessage = messages.isEmpty ? null : messages.last;
         _chatUnseenFiles = results[1] as int;
@@ -139,7 +81,7 @@ class _PeersScreenState extends State<PeersScreen> {
 
   Future<void> _openChat() async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => const MyFileGuaScreen()),
+      MaterialPageRoute<void>(builder: (_) => const PersonalChatScreen()),
     );
     if (!mounted) return;
     await _loadChatPreview();
@@ -160,7 +102,9 @@ class _PeersScreenState extends State<PeersScreen> {
       final approvalKey = (_pendingApprovalIds.toList()..sort()).join(',');
       final signature =
           '$code|${peers.map((p) => '${p.id}:${p.connected}:${p.paired}:${p.connecting}:${p.name}:${p.code}:${p.lastSeen}').join(',')}|$approvalKey';
-      if (silent && signature == _lastSignature) return;
+      if (silent && signature == _lastSignature) {
+        return;
+      }
       _lastSignature = signature;
       if (!mounted) return;
       setState(() {
@@ -567,7 +511,6 @@ class _PeersScreenState extends State<PeersScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l = context.l10n;
-    final connected = _peers.where((p) => p.paired).length;
 
     return Scaffold(
       body: SafeArea(
@@ -581,14 +524,7 @@ class _PeersScreenState extends State<PeersScreen> {
                 children: [
                   _chatContactTile(theme),
                   const SizedBox(height: 18),
-                  SectionHeader(
-                    title: l.t('nav.devices'),
-                    subtitle: l.t('peers.subtitle', {
-                      'device':
-                          widget.network.deviceName ?? l.t('peers.thisDevice'),
-                      'count': '$connected',
-                    }),
-                  ),
+                  SectionHeader(title: l.t('nav.devices')),
                   _codeCard(theme),
                   const SizedBox(height: 10),
                   _useCodeCard(theme),
@@ -600,6 +536,8 @@ class _PeersScreenState extends State<PeersScreen> {
                   _RadarCard(
                     peers: _peers,
                     pendingApprovals: _pendingApprovalIds,
+                    localName:
+                        widget.network.deviceName ?? l.t('peers.thisDevice'),
                     onRefresh: () => _load(silent: false),
                   ),
                   const SizedBox(height: 20),
@@ -800,10 +738,6 @@ class _PeersScreenState extends State<PeersScreen> {
                 ),
               ],
             ),
-          ),
-          TextButton(
-            onPressed: () => _load(silent: false),
-            child: Text(context.l10n.t('peers.scan')),
           ),
         ],
       ),
@@ -1056,11 +990,15 @@ class _PeersScreenState extends State<PeersScreen> {
         : isPaired
         ? l.t('peers.connected')
         : '';
-    final subtitle = isAwaitingApproval || isConnecting || isPaired
+    final kind = _peerKindLabel(l, peer);
+    final platform = peer.platformLabel;
+    final kindLine = platform.isEmpty ? kind : '$kind · $platform';
+    final statusLine = isAwaitingApproval || isConnecting || isPaired
         ? '$status${peer.latencyMs != null ? ' · ${peer.latencyMs} ms' : ''}'
         : l.t('peers.lastSeen', {
             'time': formatRelative(peer.lastSeen, english: l.isEnglish),
           });
+    final subtitle = '$kindLine · $statusLine';
 
     return AppCard(
       padding: const EdgeInsets.all(12),
@@ -1093,7 +1031,7 @@ class _PeersScreenState extends State<PeersScreen> {
                         Flexible(
                           child: Text(
                             name,
-                            maxLines: 1,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleSmall,
                           ),
@@ -1315,11 +1253,13 @@ class _RadarCard extends StatefulWidget {
   const _RadarCard({
     required this.peers,
     required this.pendingApprovals,
+    required this.localName,
     required this.onRefresh,
   });
 
   final List<PeerEntry> peers;
   final Set<String> pendingApprovals;
+  final String localName;
   final VoidCallback onRefresh;
 
   @override
@@ -1369,16 +1309,16 @@ class _RadarCardState extends State<_RadarCard>
         ),
         const SizedBox(height: 4),
         SizedBox(
-          width: 92,
+          width: 108,
           child: Text(
             peer.displayName,
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: inter(
-              9,
-              weight: FontWeight.w500,
-              color: AppColors.onSurfaceVariant,
+              11,
+              weight: FontWeight.w600,
+              color: AppColors.onSurface,
             ),
           ),
         ),
@@ -1506,25 +1446,52 @@ class _RadarCardState extends State<_RadarCard>
                         child: _ring(AppColors.surfaceContainerHighest),
                       ),
                     ),
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: AppColors.primary.withValues(alpha: 0.2),
-                        border: Border.all(color: AppColors.primary, width: 2),
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppColors.primary.withValues(alpha: 0.35),
-                            blurRadius: 20,
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: AppColors.primary.withValues(alpha: 0.2),
+                            border: Border.all(
+                              color: AppColors.primary,
+                              width: 2,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: AppColors.primary.withValues(
+                                  alpha: 0.35,
+                                ),
+                                blurRadius: 20,
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                      child: const Icon(
-                        Icons.smartphone_rounded,
-                        size: 22,
-                        color: AppColors.primary,
-                      ),
+                          child: Icon(
+                            Platform.isAndroid || Platform.isIOS
+                                ? Icons.smartphone_rounded
+                                : Icons.laptop_rounded,
+                            size: 22,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          width: 120,
+                          child: Text(
+                            widget.localName,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: inter(
+                              10,
+                              weight: FontWeight.w600,
+                              color: AppColors.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     for (var i = 0; i < nodes.length; i++)
                       Align(

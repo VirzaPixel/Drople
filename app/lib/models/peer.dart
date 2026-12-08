@@ -73,6 +73,60 @@ class PeerEntry {
     return 'Perangkat tak dikenal';
   }
 
+  String get platformLabel {
+    switch (platform.trim().toLowerCase()) {
+      case 'android':
+        return 'Android';
+      case 'ios':
+        return 'iOS';
+      case 'linux':
+        return 'Linux';
+      case 'macos':
+        return 'macOS';
+      case 'windows':
+        return 'Windows';
+      default:
+        return platform.trim();
+    }
+  }
+
+  bool get looksLikePhone {
+    final p = platform.trim().toLowerCase();
+    if (p == 'android' || p == 'ios') return true;
+    if (p == 'linux' || p == 'macos' || p == 'windows') return false;
+    final n = name.toLowerCase();
+    return [
+      'iphone',
+      'ipad',
+      'galaxy',
+      'pixel',
+      'android',
+      'phone',
+      'redmi',
+      'poco',
+      'xiaomi',
+    ].any(n.contains);
+  }
+
+  bool get looksLikeComputer {
+    final p = platform.trim().toLowerCase();
+    if (p == 'linux' || p == 'macos' || p == 'windows') return true;
+    if (p == 'android' || p == 'ios') return false;
+    final n = name.toLowerCase();
+    return [
+      'ubuntu',
+      'debian',
+      'fedora',
+      'linux',
+      'windows',
+      'macbook',
+      'imac',
+      'laptop',
+      'desktop',
+      'thinkpad',
+    ].any(n.contains);
+  }
+
   String get statusText {
     if (connecting) return 'Menghubungkan...';
     if (paired) return 'Terhubung';

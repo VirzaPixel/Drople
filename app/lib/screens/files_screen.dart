@@ -240,16 +240,20 @@ class _FilesScreenState extends State<FilesScreen> {
                       ),
                       foregroundColor: theme.colorScheme.primary,
                       child: Text(
-                        peer.name.trim().isEmpty
+                        peer.displayName.trim().isEmpty
                             ? '?'
-                            : peer.name.trim()[0].toUpperCase(),
+                            : peer.displayName.trim()[0].toUpperCase(),
                       ),
                     ),
-                    title: Text(peer.name),
+                    title: Text(peer.displayName),
                     subtitle: Text(
-                      peer.code.isEmpty
-                          ? peer.shortId
-                          : ctx.l10n.t('files.code', {'code': peer.code}),
+                      [
+                        if (peer.platformLabel.isNotEmpty) peer.platformLabel,
+                        if (peer.code.isNotEmpty)
+                          ctx.l10n.t('files.code', {'code': peer.code})
+                        else
+                          peer.shortId,
+                      ].join(' · '),
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () => Navigator.pop(ctx, peer),

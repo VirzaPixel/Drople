@@ -623,3 +623,24 @@ pub extern "C" fn drople_gdrive_set_client(
         })
     })
 }
+
+// ---------------------------------------------------------------------------
+// User profile
+// ---------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub extern "C" fn drople_user_get_name(out_name: *mut *mut c_char) -> c_int {
+    run(|| {
+        let name = with_conn(db::get_user_name)?.unwrap_or_default();
+        write_out(out_name, name)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn drople_user_set_name(name: *const c_char) -> c_int {
+    let name = match cstr_to_string(name) {
+        Ok(v) => v,
+        Err(e) => return e.code(),
+    };
+    run(|| with_conn(|conn| db::set_user_name(conn, &name)))
+}

@@ -33,10 +33,37 @@ class L10n {
     'profile.title': ('Profil Perangkat', 'Device Profile'),
     'profile.deviceName': ('Nama perangkat', 'Device name'),
     'profile.hint': (
-      'Nama ini terlihat oleh perangkat lain saat terhubung.',
-      'This name is visible to other devices when connected.',
+      'Nama ini terlihat oleh perangkat lain di layar deteksi. Kalau dikosongkan, nama HP atau komputer dipakai.',
+      'This name is visible to other devices on the detection screen. If left empty, your phone or computer name is used.',
     ),
     'profile.thisDevice': ('Perangkat ini', 'This device'),
+    'profile.placeholder': (
+      'Misalnya HP Andi atau Laptop Kantor',
+      'For example Andi Phone or Office Laptop',
+    ),
+    'profile.systemName': ('Nama sistem: {name}', 'System name: {name}'),
+    'profile.save': ('Simpan nama', 'Save name'),
+    'profile.skip': ('Lewati, pakai nama perangkat', 'Skip, use device name'),
+    'profile.saved': ('Nama perangkat disimpan', 'Device name saved'),
+    'profile.useSystem': (
+      'Nama sistem dipakai karena kolom nama kosong.',
+      'The system name is used because the name field is empty.',
+    ),
+    'peers.namePromptTitle': (
+      'Beri nama perangkat ini',
+      'Name this device',
+    ),
+    'peers.namePromptHint': (
+      'Nama ini tampil di layar deteksi perangkat lain, bersama nama HP atau komputer. Boleh dikosongkan; connect dan kirim file tetap bisa.',
+      'This name appears on other devices detection screens along with the phone or computer name. You can leave it empty; connecting and sending files still works.',
+    ),
+    'peers.namePromptPlaceholder': (
+      'Nama kamu, misalnya Andi',
+      'Your name, for example Andi',
+    ),
+    'peers.kindPhone': ('HP', 'Phone'),
+    'peers.kindComputer': ('Komputer', 'Computer'),
+    'peers.kindOther': ('Perangkat', 'Device'),
     'peers.thisDevice': ('Perangkat ini', 'This device'),
     'peers.subtitle': (
       '{device} · {count} terhubung',
@@ -153,51 +180,76 @@ class L10n {
     'peers.archiveMore': ('dan {count} file lainnya', 'and {count} more files'),
     'peers.archiveOpen': ('Buka chat', 'Open chat'),
     'peers.chatAttachmentPreview': ('File: {file}', 'File: {file}'),
-    'myfile.subtitle': (
+    'personalChat.subtitle': (
       '{count} file tersimpan di perangkat ini',
       '{count} files stored on this device',
     ),
-    'myfile.add': ('Tambah file', 'Add files'),
-    'myfile.emptyTitle': ('Arsip masih kosong', 'Your archive is empty'),
-    'myfile.emptyMessage': (
+    'personalChat.add': ('Tambah file', 'Add files'),
+    'personalChat.emptyTitle': ('Arsip masih kosong', 'Your archive is empty'),
+    'personalChat.emptyMessage': (
       'Tambahkan dokumen dan file penting. Catatan pribadi bisa kamu kirim lewat kolom chat di bawah.',
       'Add documents and important files. Send personal notes using the chat box below.',
     ),
-    'myfile.saved': (
+    'personalChat.saved': (
       'File ditambahkan ke Chat Pribadi',
       'Files added to Personal Chat',
     ),
-    'myfile.failed': ('Gagal menambahkan file', 'Could not add files'),
-    'myfile.noteTitle': ('Catatan file', 'File note'),
-    'myfile.noteHint': ('Untuk apa file ini?', 'What is this file for?'),
-    'myfile.saveNote': ('Simpan catatan', 'Save note'),
-    'myfile.cancel': ('Batal', 'Cancel'),
-    'myfile.deleteTitle': ('Hapus file?', 'Delete file?'),
-    'myfile.deleteMessage': (
+    'personalChat.failed': ('Gagal menambahkan file', 'Could not add files'),
+    'personalChat.noteTitle': ('Catatan file', 'File note'),
+    'personalChat.noteHint': ('Untuk apa file ini?', 'What is this file for?'),
+    'personalChat.saveNote': ('Simpan catatan', 'Save note'),
+    'personalChat.cancel': ('Batal', 'Cancel'),
+    'personalChat.deleteTitle': ('Hapus file?', 'Delete file?'),
+    'personalChat.deleteMessage': (
       'File {file} akan dihapus dari arsip.',
       'File {file} will be removed from the archive.',
     ),
-    'myfile.delete': ('Hapus', 'Delete'),
-    'myfile.chatTitle': ('Catatan pribadi', 'Personal notes'),
-    'myfile.chatSubtitle': (
+    'personalChat.delete': ('Hapus', 'Delete'),
+    'personalChat.chatTitle': ('Catatan pribadi', 'Personal notes'),
+    'personalChat.chatSubtitle': (
       'Simpan pengingat seperti mengirim pesan ke diri sendiri',
       'Save reminders like sending a message to yourself',
     ),
-    'myfile.chatEmpty': (
+    'personalChat.chatEmpty': (
       'Belum ada catatan. Tulis sesuatu di bawah untuk menyimpannya.',
       'No notes yet. Write something below to save it.',
     ),
-    'myfile.today': ('Hari ini', 'Today'),
-    'myfile.yesterday': ('Kemarin', 'Yesterday'),
-    'myfile.messageHint': ('Tulis catatan...', 'Write a note...'),
-    'myfile.send': ('Kirim catatan', 'Send note'),
-    'myfile.attach': ('Lampirkan file', 'Attach files'),
-    'myfile.viewFiles': ('File terkirim', 'Sent files'),
-    'myfile.fileMissing': (
+    'personalChat.today': ('Hari ini', 'Today'),
+    'personalChat.yesterday': ('Kemarin', 'Yesterday'),
+    'personalChat.messageHint': ('Tulis catatan...', 'Write a note...'),
+    'personalChat.send': ('Kirim catatan', 'Send note'),
+    'personalChat.attach': ('Lampirkan file', 'Attach files'),
+    'personalChat.viewFiles': ('File terkirim', 'Sent files'),
+    'personalChat.fileMissing': (
       'File sudah dihapus dari arsip',
       'File was removed from the archive',
     ),
-    'myfile.openFile': ('Ketuk untuk membuka', 'Tap to open'),
+    'personalChat.openFile': ('Ketuk untuk membuka', 'Tap to open'),
+    'personalChat.deleteChatMessage': ('Hapus pesan', 'Delete message'),
+    'personalChat.messageDeleted': (
+      'Pesan dipindahkan ke sampah',
+      'Message moved to trash',
+    ),
+    'personalChat.trashTitle': ('Pesan terhapus', 'Deleted messages'),
+    'personalChat.trashSubtitle': (
+      '{count} pesan di sampah',
+      '{count} messages in trash',
+    ),
+    'personalChat.trashEmptyTitle': ('Sampah kosong', 'Trash is empty'),
+    'personalChat.trashEmptyMessage': (
+      'Pesan yang kamu hapus akan muncul di sini dan bisa dipulihkan kapan saja.',
+      'Messages you delete will appear here and can be restored anytime.',
+    ),
+    'personalChat.restore': ('Pulihkan', 'Restore'),
+    'personalChat.messageRestored': ('Pesan dipulihkan', 'Message restored'),
+    'personalChat.deleteForever': ('Hapus permanen', 'Delete permanently'),
+    'personalChat.emptyTrash': ('Hapus semua', 'Delete all'),
+    'personalChat.emptyTrashConfirm': (
+      'Semua pesan terhapus akan dihapus permanen dan tidak bisa dikembalikan.',
+      'All deleted messages will be permanently removed and cannot be undone.',
+    ),
+    'personalChat.copyText': ('Salin teks', 'Copy text'),
+    'personalChat.copied': ('Teks disalin', 'Text copied'),
     'peers.pairRequestTitle': ('Permintaan koneksi', 'Connection request'),
     'peers.pairRequestMessage': (
       '{device} ingin terhubung ke perangkat ini. Izinkan koneksi?',
@@ -449,6 +501,12 @@ class L10n {
     'home.coreError': ('Core gagal dimuat', 'Failed to load core'),
     'home.retry': ('Coba Lagi', 'Try Again'),
     'home.preparing': ('Menyiapkan ruang kerjamu', 'Preparing your workspace'),
+    'home.stepCore': ('Menyiapkan core lokal…', 'Initializing local core…'),
+    'home.stepNetwork': (
+      'Menghubungkan jaringan P2P…',
+      'Starting P2P network…',
+    ),
+    'home.stepReady': ('Siap digunakan', 'Ready'),
     'home.backupTitle': ('Backup segera hadir', 'Backup coming soon'),
     'home.backupMessage': (
       'Fitur backup cloud masih dalam pengembangan. Catatanmu tetap tersimpan aman di perangkat ini.',

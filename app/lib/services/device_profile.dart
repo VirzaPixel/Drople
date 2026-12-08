@@ -3,46 +3,81 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
-/// Menyimpan nama perangkat pilihan pengguna beserta status sudah ditanya
-/// atau belum. Nama kosong berarti pakai nama perangkat dari sistem.
+import '../ffi/drople_bindings.dart';
+
+/// Nama yang diiklankan ke perangkat lain. Nama kustom (jika ada) ditambah
+/// nama sistem (Ubuntu, model HP, dll.) supaya mudah dibedakan.
+String advertisedDeviceName(String systemName, [String? customName]) {
+  final system = systemName.trim();
+  final custom = customName?.trim() ?? '';
+  if (custom.isEmpty) {
+    return system.isEmpty ? 'Perangkat Drople' : system;
+  }
+  if (system.isEmpty || custom.toLowerCase() == system.toLowerCase()) {
+    return _limitName(custom);
+  }
+  if (system.toLowerCase().startsWith(custom.toLowerCase())) {
+    return _limitName(system);
+  }
+  return _limitName('$custom · $system');
+}
+
+String _limitName(String value) {
+  if (value.length <= 48) return value;
+  return '${value.substring(0, 47).trimRight()}…';
+}
+
+/// Menyimpan dan memuat nama pengguna/perangkat dari tabel `users` SQLite.
+/// Nama kosong berarti pakai nama perangkat dari sistem.
 class DeviceProfile {
   DeviceProfile._();
 
   static final DeviceProfile instance = DeviceProfile._();
 
   String? _customName;
-  bool _prompted = false;
 
   String? get customName => _customName;
-  bool get needsPrompt => !_prompted;
+  bool get hasCustomName => _customName != null && _customName!.isNotEmpty;
+
+  String advertised(String systemName) =>
+      advertisedDeviceName(systemName, _customName);
 
   Future<void> load() async {
     try {
-      final file = await _file();
-      if (!await file.exists()) return;
-      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      final name = (json['custom_name'] as String?)?.trim();
-      _customName = (name == null || name.isEmpty) ? null : name;
-      _prompted = json['prompted'] as bool? ?? false;
+      final dbName = DropleBindings.instance.userGetName().trim();
+      if (dbName.isNotEmpty) {
+        _customName = dbName;
+        return;
+      }
+      // Migrasi sekali jalan dari file JSON lama jika ada.
+      final legacy = await _readLegacyJsonName();
+      if (legacy != null && legacy.isNotEmpty) {
+        _customName = legacy;
+        DropleBindings.instance.userSetName(legacy);
+      } else {
+        _customName = null;
+      }
     } catch (_) {}
   }
 
   Future<void> save({String? customName}) async {
     final name = customName?.trim();
     _customName = (name == null || name.isEmpty) ? null : name;
-    _prompted = true;
-    try {
-      final file = await _file();
-      await file.parent.create(recursive: true);
-      await file.writeAsString(
-        jsonEncode({'custom_name': _customName, 'prompted': true}),
-        flush: true,
-      );
-    } catch (_) {}
+    DropleBindings.instance.userSetName(_customName ?? '');
   }
 
-  Future<File> _file() async {
-    final dir = await getApplicationSupportDirectory();
-    return File('${dir.path}${Platform.pathSeparator}device_profile.json');
+  Future<String?> _readLegacyJsonName() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final file = File(
+        '${dir.path}${Platform.pathSeparator}device_profile.json',
+      );
+      if (!await file.exists()) return null;
+      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final name = (json['custom_name'] as String?)?.trim();
+      return (name == null || name.isEmpty) ? null : name;
+    } catch (_) {
+      return null;
+    }
   }
 }

@@ -1,18 +1,83 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
+import '../services/device_profile.dart';
 import '../services/drople_network.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ui.dart';
 
-class ProfileScreen extends StatelessWidget {
+class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
+
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  final TextEditingController _nameController = TextEditingController();
+  String _systemName = '';
+  bool _saving = false;
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    await DeviceProfile.instance.load();
+    final system = await DropleNetwork.shared.systemDeviceName();
+    if (!mounted) return;
+    setState(() {
+      _systemName = system;
+      _nameController.text = DeviceProfile.instance.customName ?? '';
+      _ready = true;
+    });
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final custom = _nameController.text.trim();
+    try {
+      await DeviceProfile.instance.save(
+        customName: custom.isEmpty ? null : custom,
+      );
+      await DropleNetwork.shared.applyAdvertisedName(
+        customName: DeviceProfile.instance.customName,
+      );
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            custom.isEmpty
+                ? context.l10n.t('profile.useSystem')
+                : context.l10n.t('profile.saved'),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l = context.l10n;
-    final deviceName = DropleNetwork.shared.deviceName?.trim();
+    final advertised =
+        DropleNetwork.shared.deviceName?.trim().isNotEmpty == true
+        ? DropleNetwork.shared.deviceName!.trim()
+        : advertisedDeviceName(_systemName, DeviceProfile.instance.customName);
 
     return Scaffold(
       appBar: AppBar(title: Text(l.t('profile.title'))),
@@ -83,16 +148,37 @@ class ProfileScreen extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      Text(
-                        deviceName == null || deviceName.isEmpty
-                            ? l.t('peers.thisDevice')
-                            : deviceName,
-                        style: theme.textTheme.headlineSmall,
-                      ),
+                      Text(advertised, style: theme.textTheme.headlineSmall),
                       const SizedBox(height: 8),
                       Text(
                         l.t('profile.hint'),
                         style: theme.textTheme.bodySmall,
+                      ),
+                      if (_systemName.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          l.t('profile.systemName', {'name': _systemName}),
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: _nameController,
+                        enabled: _ready && !_saving,
+                        textInputAction: TextInputAction.done,
+                        textCapitalization: TextCapitalization.words,
+                        onSubmitted: (_) => _save(),
+                        decoration: InputDecoration(
+                          hintText: l.t('profile.placeholder'),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: _ready && !_saving ? _save : null,
+                          child: Text(l.t('profile.save')),
+                        ),
                       ),
                     ],
                   ),

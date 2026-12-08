@@ -580,4 +580,8 @@ class DropleBindings {
       _callWithString('drople_backup_set_recovery_key', mnemonic);
 
   bool backupIsConfigured() => _boolOut('drople_backup_is_configured');
+
+  String userGetName() => _stringOut('drople_user_get_name');
+
+  void userSetName(String name) => _callWithString('drople_user_set_name', name);
 }

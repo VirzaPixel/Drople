@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../l10n/l10n.dart';
 import '../models/file_transfer.dart';
 import '../services/background_service.dart';
+import '../services/device_profile.dart';
 import '../services/drople_core.dart';
 import '../services/drople_file.dart';
 import '../services/drople_network.dart';
@@ -32,6 +34,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   int _index = 0;
   bool _ready = false;
+  _BootstrapStep _bootstrapStep = _BootstrapStep.core;
   String? _error;
   bool _networkWarning = false;
   DateTime _splashStartedAt = DateTime.now();
@@ -39,7 +42,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool _offerDialogOpen = false;
   final Set<String> _handledOffers = <String>{};
   final List<PendingFileOffer> _offerQueue = <PendingFileOffer>[];
-  static const _minimumSplashDuration = Duration(milliseconds: 1150);
+  static const _minimumSplashDuration = Duration(milliseconds: 550);
 
   static const _destinations = [
     _Destination('nav.devices', Icons.radar_outlined, Icons.radar_rounded),
@@ -61,7 +64,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   Future<void> _bootstrap() async {
     try {
+      // Beri kesempatan satu frame ter-render sebelum init FFI sinkron berjalan.
+      await Future<void>.delayed(const Duration(milliseconds: 16));
+      if (!mounted) return;
+
       await _core.init();
+      if (!mounted) return;
+      setState(() => _bootstrapStep = _BootstrapStep.network);
 
       try {
         final docs = await getApplicationDocumentsDirectory();
@@ -75,10 +84,18 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       } catch (_) {}
 
       try {
-        await _network.start();
+        await DeviceProfile.instance.load();
+        await _network.start(
+          name: DeviceProfile.instance.advertised(
+            await _network.systemDeviceName(),
+          ),
+        );
       } catch (e) {
         _networkWarning = true;
       }
+
+      if (!mounted) return;
+      setState(() => _bootstrapStep = _BootstrapStep.ready);
 
       await _holdSplashVisible();
       if (!mounted) return;
@@ -282,7 +299,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (!_ready) {
-      return const Scaffold(body: _Splash());
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        body: SafeArea(child: _Splash(step: _bootstrapStep)),
+      );
     }
     if (_error != null) {
       final l = context.l10n;
@@ -297,6 +317,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               setState(() {
                 _error = null;
                 _ready = false;
+                _bootstrapStep = _BootstrapStep.core;
                 _splashStartedAt = DateTime.now();
               });
               _bootstrap();
@@ -432,44 +453,217 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 }
 
-class _Splash extends StatelessWidget {
-  const _Splash();
+enum _BootstrapStep { core, network, ready }
+
+class _Splash extends StatefulWidget {
+  const _Splash({required this.step});
+
+  final _BootstrapStep step;
+
+  @override
+  State<_Splash> createState() => _SplashState();
+}
+
+class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseController;
+  late final Animation<double> _logoScale;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 380),
+    );
+    _logoScale = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 1.0,
+          end: 0.94,
+        ).chain(CurveTween(curve: Curves.easeOut)),
+        weight: 28,
+      ),
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 0.94,
+          end: 1.03,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)),
+        weight: 40,
+      ),
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 1.03,
+          end: 1.0,
+        ).chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 32,
+      ),
+    ]).animate(_pulseController);
+  }
+
+  @override
+  void dispose() {
+    _pulseController.dispose();
+    super.dispose();
+  }
+
+  void _handleLogoTap() {
+    HapticFeedback.selectionClick();
+    _pulseController.forward(from: 0);
+  }
+
+  String _stepLabel(L10n l) => switch (widget.step) {
+    _BootstrapStep.core => l.t('home.stepCore'),
+    _BootstrapStep.network => l.t('home.stepNetwork'),
+    _BootstrapStep.ready => l.t('home.stepReady'),
+  };
+
+  double get _progress => switch (widget.step) {
+    _BootstrapStep.core => 0.34,
+    _BootstrapStep.network => 0.74,
+    _BootstrapStep.ready => 1.0,
+  };
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final l = context.l10n;
     return Center(
       child: TweenAnimationBuilder<double>(
         tween: Tween(begin: 0, end: 1),
-        duration: const Duration(milliseconds: 720),
+        duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
         builder: (context, progress, child) => Opacity(
           opacity: progress,
           child: Transform.translate(
-            offset: Offset(0, 12 * (1 - progress)),
-            child: Transform.scale(
-              scale: 0.94 + (0.06 * progress),
-              child: child,
-            ),
+            offset: Offset(0, 8 * (1 - progress)),
+            child: child,
           ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const BrandMark(size: 78),
-            const SizedBox(height: 22),
-            Text('Drople', style: theme.textTheme.headlineLarge),
-            const SizedBox(height: 6),
-            Text(
-              context.l10n.t('home.preparing'),
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 26),
-            const SizedBox(
-              width: 120,
-              child: LinearProgressIndicator(minHeight: 3),
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _handleLogoTap,
+                child: SizedBox(
+                  width: 112,
+                  height: 112,
+                  child: AnimatedBuilder(
+                    animation: _pulseController,
+                    builder: (context, child) {
+                      final t = _pulseController.value;
+                      final isPulsing =
+                          _pulseController.isAnimating || (t > 0 && t < 1);
+                      final rippleProgress = Curves.easeOutCubic.transform(t);
+                      final ringBoost = isPulsing ? (1.0 - t) : 0.0;
+                      return Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          if (isPulsing)
+                            Transform.scale(
+                              scale: 1.0 + (0.38 * rippleProgress),
+                              child: Container(
+                                width: 94,
+                                height: 94,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(28),
+                                  border: Border.all(
+                                    color: AppColors.primary.withValues(
+                                      alpha: 0.45 * (1.0 - t),
+                                    ),
+                                    width: 1.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Container(
+                            width: 94,
+                            height: 94,
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceContainer.withValues(
+                                alpha: 0.78 + (0.22 * ringBoost),
+                              ),
+                              borderRadius: BorderRadius.circular(28),
+                              border: Border.all(
+                                color: AppColors.primary.withValues(
+                                  alpha: 0.22 + (0.48 * ringBoost),
+                                ),
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: Transform.scale(
+                              scale: _logoScale.value,
+                              child: child,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                    child: const BrandMark(size: 72),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                'Drople',
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  letterSpacing: -0.4,
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 20,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  switchInCurve: Curves.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.15),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    ),
+                  ),
+                  child: Text(
+                    _stepLabel(l),
+                    key: ValueKey(widget.step),
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: AppColors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Container(
+                width: 136,
+                height: 3,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceContainer,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: AnimatedFractionallySizedBox(
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOutCubic,
+                    widthFactor: _progress,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: AppColors.primary,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
