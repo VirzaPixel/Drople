@@ -31,6 +31,19 @@ pub enum WireMessage {
     FileCancel {
         transfer_id: String,
     },
+    TunnelOpen {
+        tunnel_id: String,
+        target_port: u16,
+    },
+    TunnelData {
+        tunnel_id: String,
+        seq: u64,
+        data: String,
+    },
+    TunnelClose {
+        tunnel_id: String,
+        seq: u64,
+    },
     Ack {
         ok: bool,
         message: String,

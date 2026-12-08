@@ -6,6 +6,12 @@ Drople adalah aplikasi pengelola catatan dan transfer file multi-platform (Andro
 
 ---
 
+## Wireless Debugging
+
+![P2P WIRELESS DEBUGGING](P2PWirelessDebugging.jpg)
+
+---
+
 ## Fitur Utama
 
 - **Offline-First & Local Storage:** SQLite lokal dengan migrasi otomatis dan write-ahead logging (WAL).

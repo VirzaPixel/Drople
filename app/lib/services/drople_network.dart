@@ -204,4 +204,86 @@ class DropleNetwork {
 
   /// Menghubungkan langsung ke multiaddr (mode Wireless Debugging).
   void dialAddr(String addr) => _bindings.networkDialAddr(addr);
+
+  AdbTunnelStatus adbTunnelStatus() {
+    final data =
+        jsonDecode(_bindings.adbTunnelStatusJson()) as Map<String, dynamic>;
+    return AdbTunnelStatus.fromJson(data);
+  }
+
+  void setAdbTarget({required bool enabled, required int port}) {
+    _bindings.adbSetTarget(enabled, port);
+  }
+
+  Future<({int localPort, String? adbOutput})> startAdbTunnel({
+    required String peerId,
+    required int targetPort,
+  }) async {
+    final localPort = _bindings.adbTunnelStart(peerId, targetPort);
+    String? adbOutput;
+    if (!Platform.isAndroid && !Platform.isIOS) {
+      adbOutput = await _runAdb(['connect', '127.0.0.1:$localPort']);
+    }
+    return (localPort: localPort, adbOutput: adbOutput);
+  }
+
+  Future<void> stopAdbTunnel() async {
+    try {
+      final status = adbTunnelStatus();
+      if (status.tunnelActive &&
+          status.localPort > 0 &&
+          !Platform.isAndroid &&
+          !Platform.isIOS) {
+        await _runAdb(['disconnect', '127.0.0.1:${status.localPort}']);
+      }
+    } catch (_) {}
+    _bindings.adbTunnelStop();
+  }
+
+  Future<String?> runAdbPair(String hostPort, String code) async {
+    if (Platform.isAndroid || Platform.isIOS) return null;
+    return _runAdb(['pair', hostPort.trim(), code.trim()]);
+  }
+
+  Future<String?> _runAdb(List<String> args) async {
+    try {
+      final res = await Process.run('adb', args);
+      final out = '${res.stdout}'.trim();
+      final err = '${res.stderr}'.trim();
+      if (out.isNotEmpty) return out;
+      if (err.isNotEmpty) return err;
+      return 'adb exited (${res.exitCode})';
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+class AdbTunnelStatus {
+  const AdbTunnelStatus({
+    required this.targetEnabled,
+    required this.targetPort,
+    required this.tunnelActive,
+    required this.localPort,
+    this.peerId,
+    required this.remotePort,
+  });
+
+  final bool targetEnabled;
+  final int targetPort;
+  final bool tunnelActive;
+  final int localPort;
+  final String? peerId;
+  final int remotePort;
+
+  factory AdbTunnelStatus.fromJson(Map<String, dynamic> json) {
+    return AdbTunnelStatus(
+      targetEnabled: json['target_enabled'] as bool? ?? false,
+      targetPort: (json['target_port'] as num?)?.toInt() ?? 5555,
+      tunnelActive: json['tunnel_active'] as bool? ?? false,
+      localPort: (json['local_port'] as num?)?.toInt() ?? 0,
+      peerId: json['peer_id'] as String?,
+      remotePort: (json['remote_port'] as num?)?.toInt() ?? 5555,
+    );
+  }
 }

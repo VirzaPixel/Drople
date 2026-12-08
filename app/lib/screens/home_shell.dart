@@ -16,6 +16,7 @@ import '../theme/app_theme.dart';
 import '../widgets/app_chrome.dart';
 import '../widgets/ui.dart';
 import 'backup_screen.dart';
+import 'diagnostics_screen.dart';
 import 'files_screen.dart';
 import 'notes_screen.dart';
 import 'peers_screen.dart';
@@ -51,6 +52,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       'nav.notes',
       Icons.edit_note_outlined,
       Icons.edit_note_rounded,
+    ),
+    _Destination(
+      'nav.wirelessDebug',
+      Icons.wifi_tethering_outlined,
+      Icons.wifi_tethering_rounded,
     ),
     _Destination('nav.backup', Icons.cloud_outlined, Icons.cloud_rounded),
   ];
@@ -269,7 +275,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   Future<void> _selectDestination(int index) async {
-    if (index == 3) {
+    if (index == 4) {
       await showDialog<void>(
         context: context,
         builder: (context) {
@@ -334,6 +340,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         PeersScreen(network: _network, files: _files),
         FilesScreen(files: _files, network: _network),
         NotesScreen(core: _core),
+        DiagnosticsScreen(network: _network, embedded: true),
         BackupScreen(),
       ];
 

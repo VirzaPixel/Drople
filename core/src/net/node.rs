@@ -87,6 +87,16 @@ pub struct PendingFileOffer {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AdbTunnelStatus {
+    pub target_enabled: bool,
+    pub target_port: u16,
+    pub tunnel_active: bool,
+    pub local_port: u16,
+    pub peer_id: Option<String>,
+    pub remote_port: u16,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SharedState {
     pub local_peer_id: String,
@@ -98,6 +108,12 @@ pub struct SharedState {
     pub pending_file_offers: BTreeMap<String, PendingFileOffer>,
     pub rejected_peers: std::collections::HashSet<String>,
     pub pairing_notifications: Vec<(String, bool)>,
+    pub adb_target_enabled: bool,
+    pub adb_target_port: u16,
+    pub adb_tunnel_active: bool,
+    pub adb_tunnel_local_port: u16,
+    pub adb_tunnel_peer_id: Option<String>,
+    pub adb_tunnel_remote_port: u16,
 }
 
 #[derive(Debug)]
@@ -135,6 +151,40 @@ enum NetworkCommand {
     DiscoveredName {
         peer_id: String,
         name: String,
+    },
+    SetAdbTarget {
+        enabled: bool,
+        port: u16,
+    },
+    StartAdbTunnel {
+        peer_id: String,
+        target_port: u16,
+        reply: std::sync::mpsc::Sender<Result<u16>>,
+    },
+    StopAdbTunnel,
+    TunnelLocalAccepted {
+        peer_id: PeerId,
+        tunnel_id: String,
+        target_port: u16,
+        stream: tokio::net::TcpStream,
+    },
+    TunnelConnectResult {
+        tunnel_id: String,
+        peer_id: PeerId,
+        write_tx: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+        channel: request_response::ResponseChannel<WireMessage>,
+        error: Option<String>,
+    },
+    TunnelSendData {
+        peer_id: PeerId,
+        tunnel_id: String,
+        seq: u64,
+        data: String,
+    },
+    TunnelSendClose {
+        peer_id: PeerId,
+        tunnel_id: String,
+        seq: u64,
     },
     Shutdown,
 }
@@ -196,6 +246,57 @@ struct PendingAction {
     kind: PendingKind,
 }
 
+struct TunnelSession {
+    peer: PeerId,
+    write_tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    next_seq: u64,
+    reorder: BTreeMap<u64, Vec<u8>>,
+    close_at_seq: Option<u64>,
+}
+
+impl TunnelSession {
+    fn new(peer: PeerId, write_tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>) -> Self {
+        Self {
+            peer,
+            write_tx,
+            next_seq: 0,
+            reorder: BTreeMap::new(),
+            close_at_seq: None,
+        }
+    }
+
+    fn push_data(&mut self, seq: u64, bytes: Vec<u8>) -> bool {
+        if seq < self.next_seq {
+            return true;
+        }
+        if seq == self.next_seq {
+            if self.write_tx.send(bytes).is_err() {
+                return false;
+            }
+            self.next_seq += 1;
+            while let Some(queued) = self.reorder.remove(&self.next_seq) {
+                if self.write_tx.send(queued).is_err() {
+                    return false;
+                }
+                self.next_seq += 1;
+            }
+        } else {
+            self.reorder.insert(seq, bytes);
+        }
+        true
+    }
+
+    fn should_close(&self) -> bool {
+        self.close_at_seq.map(|s| self.next_seq >= s).unwrap_or(false)
+    }
+}
+
+struct PendingTunnel {
+    tunnel_id: String,
+    peer: PeerId,
+    stream: tokio::net::TcpStream,
+}
+
 #[derive(Default)]
 struct WireState {
     outbound: HashMap<String, OutboundTransfer>,
@@ -207,6 +308,9 @@ struct WireState {
     pairing_requests: HashMap<request_response::OutboundRequestId, PeerId>,
     pairing_inbound: HashMap<String, request_response::ResponseChannel<WireMessage>>,
     manually_disconnected: std::collections::HashSet<PeerId>,
+    tunnels: HashMap<String, TunnelSession>,
+    pending_tunnels: HashMap<request_response::OutboundRequestId, PendingTunnel>,
+    tunnel_listener: Option<tokio::task::AbortHandle>,
 }
 
 pub struct NodeHandle {
@@ -335,6 +439,59 @@ impl NodeHandle {
             .send_blocking(NetworkCommand::CancelTransfer(transfer_id.to_string()));
     }
 
+    pub fn set_adb_target(&self, enabled: bool, port: u16) -> Result<()> {
+        let effective_port = if port == 0 { 5555 } else { port };
+        if let Ok(mut state) = self.shared.lock() {
+            state.adb_target_enabled = enabled;
+            state.adb_target_port = effective_port;
+        }
+        self.cmd_tx
+            .send_blocking(NetworkCommand::SetAdbTarget {
+                enabled,
+                port: effective_port,
+            })
+            .map_err(|_| DropleError::NotConnected)
+    }
+
+    pub fn start_adb_tunnel(&self, peer_id: &str, target_port: u16) -> Result<u16> {
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.cmd_tx
+            .send_blocking(NetworkCommand::StartAdbTunnel {
+                peer_id: peer_id.to_string(),
+                target_port,
+                reply,
+            })
+            .map_err(|_| DropleError::NotConnected)?;
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(_) => Err(DropleError::NotConnected),
+        }
+    }
+
+    pub fn stop_adb_tunnel(&self) {
+        let _ = self.cmd_tx.send_blocking(NetworkCommand::StopAdbTunnel);
+    }
+
+    pub fn adb_tunnel_status(&self) -> AdbTunnelStatus {
+        let s = self.snapshot();
+        AdbTunnelStatus {
+            target_enabled: s.adb_target_enabled,
+            target_port: if s.adb_target_port == 0 {
+                5555
+            } else {
+                s.adb_target_port
+            },
+            tunnel_active: s.adb_tunnel_active,
+            local_port: s.adb_tunnel_local_port,
+            peer_id: s.adb_tunnel_peer_id,
+            remote_port: if s.adb_tunnel_remote_port == 0 {
+                5555
+            } else {
+                s.adb_tunnel_remote_port
+            },
+        }
+    }
+
     pub fn stop(self) {
         let _ = self.cmd_tx.send_blocking(NetworkCommand::Shutdown);
     }
@@ -349,6 +506,8 @@ pub fn spawn(keypair: Keypair, db_path: Option<String>, device_name: String) -> 
         local_peer_id: local_peer_id.clone(),
         local_fingerprint,
         local_code,
+        adb_target_port: 5555,
+        adb_tunnel_remote_port: 5555,
         ..Default::default()
     }));
 
@@ -464,13 +623,14 @@ async fn run(
         }
     }
 
+    let beacon_tx = cmd_tx.clone();
     let _beacon = {
         let local_peer_id = shared
             .lock()
             .map(|state| state.local_peer_id.clone())
             .unwrap_or_default();
         crate::net::beacon::start(&local_peer_id, &device_name, move |peer_id, name| {
-            let _ = cmd_tx.send_blocking(NetworkCommand::DiscoveredName { peer_id, name });
+            let _ = beacon_tx.send_blocking(NetworkCommand::DiscoveredName { peer_id, name });
         })
     };
 
@@ -493,6 +653,7 @@ async fn run(
                     &mut relay_addr,
                     &mut swarm,
                     &mut wire,
+                    &cmd_tx,
                 );
             }
             command = cmd_rx.recv() => {
@@ -688,6 +849,123 @@ async fn run(
                             }
                         }
                     }
+                    Ok(NetworkCommand::SetAdbTarget { enabled, port }) => {
+                        let effective_port = if port == 0 { 5555 } else { port };
+                        if let Ok(mut state) = shared.lock() {
+                            state.adb_target_enabled = enabled;
+                            state.adb_target_port = effective_port;
+                        }
+                        if !enabled {
+                            wire.tunnels.clear();
+                        }
+                    }
+                    Ok(NetworkCommand::StartAdbTunnel {
+                        peer_id,
+                        target_port,
+                        reply,
+                    }) => {
+                        let result = start_adb_tunnel_listener(
+                            &peer_id,
+                            target_port,
+                            &shared,
+                            &mut wire,
+                            &cmd_tx,
+                        )
+                        .await;
+                        let _ = reply.send(result);
+                    }
+                    Ok(NetworkCommand::StopAdbTunnel) => {
+                        if let Some(handle) = wire.tunnel_listener.take() {
+                            handle.abort();
+                        }
+                        for (tunnel_id, _session) in wire.tunnels.drain() {
+                            swarm.behaviour_mut().wire.send_request(
+                                &_session.peer,
+                                WireMessage::TunnelClose { tunnel_id, seq: 0 },
+                            );
+                        }
+                        if let Ok(mut state) = shared.lock() {
+                            state.adb_tunnel_active = false;
+                            state.adb_tunnel_local_port = 0;
+                            state.adb_tunnel_peer_id = None;
+                        }
+                    }
+                    Ok(NetworkCommand::TunnelLocalAccepted {
+                        peer_id,
+                        tunnel_id,
+                        target_port,
+                        stream,
+                    }) => {
+                        let req_id = swarm.behaviour_mut().wire.send_request(
+                            &peer_id,
+                            WireMessage::TunnelOpen {
+                                tunnel_id: tunnel_id.clone(),
+                                target_port,
+                            },
+                        );
+                        wire.pending_tunnels.insert(
+                            req_id,
+                            PendingTunnel {
+                                tunnel_id,
+                                peer: peer_id,
+                                stream,
+                            },
+                        );
+                    }
+                    Ok(NetworkCommand::TunnelConnectResult {
+                        tunnel_id,
+                        peer_id,
+                        write_tx,
+                        channel,
+                        error,
+                    }) => {
+                        if let Some(write_tx) = write_tx {
+                            wire.tunnels.insert(
+                                tunnel_id,
+                                TunnelSession::new(peer_id, write_tx),
+                            );
+                            let _ = swarm
+                                .behaviour_mut()
+                                .wire
+                                .send_response(channel, WireMessage::ack("tunnel opened"));
+                        } else {
+                            let _ = swarm.behaviour_mut().wire.send_response(
+                                channel,
+                                WireMessage::nack(
+                                    error.unwrap_or_else(|| "gagal membuka tunnel ADB".into()),
+                                ),
+                            );
+                        }
+                    }
+                    Ok(NetworkCommand::TunnelSendData {
+                        peer_id,
+                        tunnel_id,
+                        seq,
+                        data,
+                    }) => {
+                        if wire.tunnels.contains_key(&tunnel_id) {
+                            swarm.behaviour_mut().wire.send_request(
+                                &peer_id,
+                                WireMessage::TunnelData {
+                                    tunnel_id,
+                                    seq,
+                                    data,
+                                },
+                            );
+                        }
+                    }
+                    Ok(NetworkCommand::TunnelSendClose {
+                        peer_id,
+                        tunnel_id,
+                        seq,
+                    }) => {
+                        if wire.tunnels.remove(&tunnel_id).is_some() {
+                            swarm.behaviour_mut().wire.send_request(
+                                &peer_id,
+                                WireMessage::TunnelClose { tunnel_id, seq },
+                            );
+                        }
+                    }
                     Ok(NetworkCommand::Shutdown) | Err(_) => break,
                 }
             }
@@ -854,6 +1132,7 @@ fn handle_swarm_event(
     relay_addr: &mut Option<Multiaddr>,
     swarm: &mut Swarm<DropleBehaviour>,
     wire: &mut WireState,
+    cmd_tx: &async_channel::Sender<NetworkCommand>,
 ) {
     match event {
         SwarmEvent::NewListenAddr { address, .. } => {
@@ -1013,7 +1292,7 @@ fn handle_swarm_event(
             }
         }
         SwarmEvent::Behaviour(DropleBehaviourEvent::Wire(event)) => {
-            handle_wire_event(event, shared, db_conn, swarm, wire);
+            handle_wire_event(event, shared, db_conn, swarm, wire, cmd_tx);
         }
         SwarmEvent::Behaviour(DropleBehaviourEvent::Dcutr(_)) => {}
         _ => {}
@@ -1652,6 +1931,7 @@ fn handle_wire_event(
     db_conn: &Option<Connection>,
     swarm: &mut Swarm<DropleBehaviour>,
     wire: &mut WireState,
+    cmd_tx: &async_channel::Sender<NetworkCommand>,
 ) {
     match event {
         request_response::Event::Message { peer, message, .. } => match message {
@@ -1708,6 +1988,22 @@ fn handle_wire_event(
                     );
                     return;
                 }
+                if let WireMessage::TunnelOpen {
+                    tunnel_id,
+                    target_port,
+                } = request
+                {
+                    handle_tunnel_open(
+                        &peer,
+                        tunnel_id,
+                        target_port,
+                        channel,
+                        swarm,
+                        shared,
+                        cmd_tx,
+                    );
+                    return;
+                }
                 let response = handle_incoming_request(request, &peer, shared, db_conn, wire);
                 let _ = swarm.behaviour_mut().wire.send_response(channel, response);
             }
@@ -1715,7 +2011,7 @@ fn handle_wire_event(
                 request_id,
                 response,
                 ..
-            } => handle_wire_response(request_id, response, shared, db_conn, swarm, wire),
+            } => handle_wire_response(request_id, response, shared, db_conn, swarm, wire, cmd_tx),
         },
         request_response::Event::OutboundFailure {
             request_id, error, ..
@@ -1759,6 +2055,7 @@ fn handle_wire_response(
     db_conn: &Option<Connection>,
     swarm: &mut Swarm<DropleBehaviour>,
     wire: &mut WireState,
+    cmd_tx: &async_channel::Sender<NetworkCommand>,
 ) {
     match response {
         WireMessage::PairingResult { accepted } => {
@@ -1779,6 +2076,21 @@ fn handle_wire_response(
         // Catatan bersifat lokal per perangkat; delta dari peer tidak diterapkan.
         WireMessage::Sync { .. } => {}
         WireMessage::Ack { ok, message } => {
+            if let Some(pending) = wire.pending_tunnels.remove(&request_id) {
+                if ok {
+                    let write_tx = spawn_tcp_relay(
+                        pending.stream,
+                        pending.peer,
+                        pending.tunnel_id.clone(),
+                        cmd_tx.clone(),
+                    );
+                    wire.tunnels.insert(
+                        pending.tunnel_id,
+                        TunnelSession::new(pending.peer, write_tx),
+                    );
+                }
+                return;
+            }
             let Some(action) = wire.pending.remove(&request_id) else {
                 return;
             };
@@ -1966,8 +2278,247 @@ fn handle_incoming_request(
             }
             WireMessage::ack("transfer dibatalkan")
         }
+        WireMessage::TunnelOpen { .. } => {
+            WireMessage::nack("tunnel open harus diproses oleh handler tunnel")
+        }
+        WireMessage::TunnelData {
+            tunnel_id,
+            seq,
+            data,
+        } => {
+            let Some(session) = wire.tunnels.get_mut(&tunnel_id) else {
+                return WireMessage::nack("tunnel tidak dikenal");
+            };
+            if session.peer != *peer {
+                return WireMessage::nack("peer tidak berhak atas tunnel ini");
+            }
+            let Ok(bytes) = B64.decode(data.as_bytes()) else {
+                return WireMessage::nack("data tunnel bukan base64 valid");
+            };
+            if !session.push_data(seq, bytes) {
+                wire.tunnels.remove(&tunnel_id);
+                return WireMessage::nack("koneksi tunnel lokal tertutup");
+            }
+            if session.should_close() {
+                wire.tunnels.remove(&tunnel_id);
+            }
+            WireMessage::ack("ok")
+        }
+        WireMessage::TunnelClose { tunnel_id, seq } => {
+            let should_remove = if let Some(session) = wire.tunnels.get_mut(&tunnel_id) {
+                if session.peer != *peer {
+                    false
+                } else {
+                    session.close_at_seq = Some(seq);
+                    session.should_close()
+                }
+            } else {
+                false
+            };
+            if should_remove {
+                wire.tunnels.remove(&tunnel_id);
+            }
+            WireMessage::ack("tunnel closed")
+        }
         WireMessage::Ack { .. } => WireMessage::ack("ok"),
     }
+}
+
+fn is_peer_paired(shared: &Arc<Mutex<SharedState>>, peer: &PeerId) -> bool {
+    let id = peer.to_string();
+    shared
+        .lock()
+        .map(|s| s.peers.get(&id).map(|e| e.paired).unwrap_or(false))
+        .unwrap_or(false)
+}
+
+async fn start_adb_tunnel_listener(
+    peer_id_str: &str,
+    target_port: u16,
+    shared: &Arc<Mutex<SharedState>>,
+    wire: &mut WireState,
+    cmd_tx: &async_channel::Sender<NetworkCommand>,
+) -> Result<u16> {
+    let peer: PeerId = peer_id_str
+        .parse()
+        .map_err(|_| DropleError::InvalidInput("peer id tidak valid".into()))?;
+    if !is_peer_paired(shared, &peer) {
+        return Err(DropleError::Network(
+            "perangkat belum di-pairing dengan Drople".into(),
+        ));
+    }
+
+    if let Some(old) = wire.tunnel_listener.take() {
+        old.abort();
+    }
+    wire.tunnels.clear();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| DropleError::Network(format!("gagal bind listener ADB: {e}")))?;
+    let local_port = listener
+        .local_addr()
+        .map_err(|e| DropleError::Network(format!("gagal baca port lokal: {e}")))?
+        .port();
+    let effective_target = if target_port == 0 { 5555 } else { target_port };
+
+    if let Ok(mut state) = shared.lock() {
+        state.adb_tunnel_active = true;
+        state.adb_tunnel_local_port = local_port;
+        state.adb_tunnel_peer_id = Some(peer_id_str.to_string());
+        state.adb_tunnel_remote_port = effective_target;
+    }
+
+    let cmd_tx = cmd_tx.clone();
+    let join = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let tunnel_id = uuid::Uuid::new_v4().to_string();
+            if cmd_tx
+                .send(NetworkCommand::TunnelLocalAccepted {
+                    peer_id: peer,
+                    tunnel_id,
+                    target_port: effective_target,
+                    stream,
+                })
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    wire.tunnel_listener = Some(join.abort_handle());
+    Ok(local_port)
+}
+
+fn handle_tunnel_open(
+    peer: &PeerId,
+    tunnel_id: String,
+    target_port: u16,
+    channel: request_response::ResponseChannel<WireMessage>,
+    swarm: &mut Swarm<DropleBehaviour>,
+    shared: &Arc<Mutex<SharedState>>,
+    cmd_tx: &async_channel::Sender<NetworkCommand>,
+) {
+    if !is_peer_paired(shared, peer) {
+        let _ = swarm
+            .behaviour_mut()
+            .wire
+            .send_response(channel, WireMessage::nack("koneksi belum diizinkan"));
+        return;
+    }
+
+    let (enabled, configured_port) = shared
+        .lock()
+        .map(|s| (s.adb_target_enabled, s.adb_target_port))
+        .unwrap_or((false, 5555));
+    if !enabled {
+        let _ = swarm.behaviour_mut().wire.send_response(
+            channel,
+            WireMessage::nack("mode target ADB belum diaktifkan di perangkat ini"),
+        );
+        return;
+    }
+
+    let port = if target_port > 0 {
+        target_port
+    } else if configured_port > 0 {
+        configured_port
+    } else {
+        5555
+    };
+
+    let peer_id = *peer;
+    let cmd_tx = cmd_tx.clone();
+    tokio::spawn(async move {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(stream) => {
+                let write_tx =
+                    spawn_tcp_relay(stream, peer_id, tunnel_id.clone(), cmd_tx.clone());
+                let _ = cmd_tx
+                    .send(NetworkCommand::TunnelConnectResult {
+                        tunnel_id,
+                        peer_id,
+                        write_tx: Some(write_tx),
+                        channel,
+                        error: None,
+                    })
+                    .await;
+            }
+            Err(e) => {
+                let _ = cmd_tx
+                    .send(NetworkCommand::TunnelConnectResult {
+                        tunnel_id,
+                        peer_id,
+                        write_tx: None,
+                        channel,
+                        error: Some(format!("gagal terhubung ke port ADB lokal {port}: {e}")),
+                    })
+                    .await;
+            }
+        }
+    });
+}
+
+fn spawn_tcp_relay(
+    stream: tokio::net::TcpStream,
+    peer_id: PeerId,
+    tunnel_id: String,
+    cmd_tx: async_channel::Sender<NetworkCommand>,
+) -> tokio::sync::mpsc::UnboundedSender<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut reader, mut writer) = stream.into_split();
+    let (write_tx, mut write_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+
+    tokio::spawn(async move {
+        while let Some(bytes) = write_rx.recv().await {
+            if writer.write_all(&bytes).await.is_err() {
+                break;
+            }
+        }
+        let _ = writer.shutdown().await;
+    });
+
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut seq: u64 = 0;
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) | Err(_) => {
+                    let _ = cmd_tx
+                        .send(NetworkCommand::TunnelSendClose {
+                            peer_id,
+                            tunnel_id: tunnel_id.clone(),
+                            seq,
+                        })
+                        .await;
+                    break;
+                }
+                Ok(n) => {
+                    let encoded = B64.encode(&buf[..n]);
+                    let current_seq = seq;
+                    seq += 1;
+                    if cmd_tx
+                        .send(NetworkCommand::TunnelSendData {
+                            peer_id,
+                            tunnel_id: tunnel_id.clone(),
+                            seq: current_seq,
+                            data: encoded,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    write_tx
 }
 
 fn prepare_incoming(
@@ -2279,5 +2830,79 @@ mod tests {
         node_b.stop();
         node_a.stop();
         assert!(discovered, "node B harus menemukan node A via mDNS");
+    }
+
+    #[test]
+    fn two_nodes_tunnel_tcp_echo() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let echo_listener = TcpListener::bind("127.0.0.1:0").expect("bind echo");
+        let echo_port = echo_listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = echo_listener.accept() {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = conn.read(&mut buf) {
+                    let _ = conn.write_all(&buf[..n]);
+                }
+            }
+        });
+
+        let node_a =
+            spawn(Keypair::generate_ed25519(), None, "Desktop".into()).expect("spawn A");
+        let node_b =
+            spawn(Keypair::generate_ed25519(), None, "Android".into()).expect("spawn B");
+        node_a.wait_listen_addr(Duration::from_secs(3));
+        node_b.wait_listen_addr(Duration::from_secs(3));
+
+        let peer_a = node_a.local_peer_id().to_string();
+        let peer_b = node_b.local_peer_id().to_string();
+        let addrs_b = node_b.snapshot().listen_addrs;
+
+        node_a.request_pairing(&peer_b, &addrs_b);
+        let started = std::time::Instant::now();
+        let mut paired = false;
+        while started.elapsed() < Duration::from_secs(8) {
+            if node_b.snapshot().pending_approvals.contains_key(&peer_a) {
+                node_b.approve_peer(&peer_a);
+            }
+            if node_a
+                .snapshot()
+                .peers
+                .get(&peer_b)
+                .map(|p| p.paired)
+                .unwrap_or(false)
+                && node_b
+                    .snapshot()
+                    .peers
+                    .get(&peer_a)
+                    .map(|p| p.paired)
+                    .unwrap_or(false)
+            {
+                paired = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(paired, "kedua node harus berhasil pairing");
+
+        node_b.set_adb_target(true, echo_port).expect("set target");
+        let local_port = node_a
+            .start_adb_tunnel(&peer_b, echo_port)
+            .expect("start tunnel");
+
+        let mut client =
+            std::net::TcpStream::connect(("127.0.0.1", local_port)).expect("connect tunnel");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(b"PING_ADB").expect("write");
+        let mut resp = [0u8; 8];
+        client.read_exact(&mut resp).expect("read");
+        assert_eq!(&resp, b"PING_ADB");
+
+        node_a.stop_adb_tunnel();
+        node_b.stop();
+        node_a.stop();
     }
 }

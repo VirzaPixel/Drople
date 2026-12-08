@@ -96,6 +96,18 @@ typedef _TwoStringDart = int Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>);
 typedef _FavoriteNative = ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Int32);
 typedef _FavoriteDart = int Function(ffi.Pointer<Utf8>, int);
 
+typedef _TwoIntNative = ffi.Int32 Function(ffi.Int32, ffi.Int32);
+typedef _TwoIntDart = int Function(int, int);
+
+typedef _TunnelStartNative =
+    ffi.Int32 Function(
+      ffi.Pointer<Utf8>,
+      ffi.Int32,
+      ffi.Pointer<ffi.Int32>,
+    );
+typedef _TunnelStartDart =
+    int Function(ffi.Pointer<Utf8>, int, ffi.Pointer<ffi.Int32>);
+
 /// Low-level FFI bindings ke `drople_core`.
 class DropleBindings {
   DropleBindings._(this._lib);
@@ -584,4 +596,41 @@ class DropleBindings {
   String userGetName() => _stringOut('drople_user_get_name');
 
   void userSetName(String name) => _callWithString('drople_user_set_name', name);
+
+  void adbSetTarget(bool enabled, int port) {
+    final rc = _lib.lookupFunction<_TwoIntNative, _TwoIntDart>(
+      'drople_adb_set_target',
+    )(enabled ? 1 : 0, port);
+    if (rc != 0) {
+      throw StateError('drople_adb_set_target gagal (kode $rc)');
+    }
+  }
+
+  int adbTunnelStart(String peerId, int targetPort) {
+    final p = peerId.toNativeUtf8();
+    final outPort = malloc<ffi.Int32>();
+    try {
+      final rc = _lib.lookupFunction<_TunnelStartNative, _TunnelStartDart>(
+        'drople_adb_tunnel_start',
+      )(p, targetPort, outPort);
+      if (rc != 0) {
+        throw StateError('drople_adb_tunnel_start gagal (kode $rc)');
+      }
+      return outPort.value;
+    } finally {
+      malloc.free(p);
+      malloc.free(outPort);
+    }
+  }
+
+  void adbTunnelStop() {
+    final rc = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
+      'drople_adb_tunnel_stop',
+    )();
+    if (rc != 0) {
+      throw StateError('drople_adb_tunnel_stop gagal (kode $rc)');
+    }
+  }
+
+  String adbTunnelStatusJson() => _stringOut('drople_adb_tunnel_status');
 }

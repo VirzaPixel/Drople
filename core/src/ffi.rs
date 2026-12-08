@@ -644,3 +644,49 @@ pub extern "C" fn drople_user_set_name(name: *const c_char) -> c_int {
     };
     run(|| with_conn(|conn| db::set_user_name(conn, &name)))
 }
+
+// ---------------------------------------------------------------------------
+// ADB Wireless Debugging P2P Tunnel
+// ---------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub extern "C" fn drople_adb_set_target(enabled: c_int, port: c_int) -> c_int {
+    let port = u16::try_from(port).unwrap_or(5555);
+    run(|| crate::net::set_adb_target(enabled != 0, port))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn drople_adb_tunnel_start(
+    peer_id: *const c_char,
+    target_port: c_int,
+    out_local_port: *mut c_int,
+) -> c_int {
+    let peer_id = match cstr_to_string(peer_id) {
+        Ok(v) => v,
+        Err(e) => return e.code(),
+    };
+    let target_port = u16::try_from(target_port).unwrap_or(5555);
+    run(|| {
+        if out_local_port.is_null() {
+            return Err(DropleError::InvalidInput("null out pointer".into()));
+        }
+        let local_port = crate::net::start_adb_tunnel(&peer_id, target_port)?;
+        unsafe {
+            *out_local_port = local_port as c_int;
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn drople_adb_tunnel_stop() -> c_int {
+    run(crate::net::stop_adb_tunnel)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn drople_adb_tunnel_status(out_json: *mut *mut c_char) -> c_int {
+    run(|| {
+        let json = crate::net::adb_tunnel_status_json()?;
+        write_out(out_json, json)
+    })
+}

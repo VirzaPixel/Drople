@@ -22,6 +22,7 @@ class L10n {
     'nav.files': ('Berkas', 'Files'),
     'nav.notes': ('Catatan', 'Notes'),
     'nav.backup': ('Backup', 'Backup'),
+    'nav.wirelessDebug': ('Wireless', 'Wireless'),
     'nav.menu': ('MENU', 'MENU'),
     'app.language': ('Ganti bahasa', 'Change language'),
     'app.profile': ('Profil lokal', 'Local profile'),
@@ -528,6 +529,41 @@ class L10n {
       'Gambar atau tulis catatan dengan sentuhan/mouse',
       'Draw or write notes with touch or mouse',
     ),
+    'adb.title': ('ADB P2P Tunnel', 'ADB P2P Tunnel'),
+    'adb.targetTitle': (
+      'Mode Target ADB (Android)',
+      'ADB Target Mode (Android)',
+    ),
+    'adb.targetSubtitle': (
+      'Izinkan perangkat desktop ter-pairing melakukan debugging lewat stream P2P Drople.',
+      'Allow paired desktop devices to debug via encrypted Drople P2P tunnel.',
+    ),
+    'adb.hostSubtitle': (
+      'Teruskan port ADB lokal ke HP Android lewat jaringan P2P Drople agar terdeteksi oleh flutter run.',
+      'Forward a local ADB port to your Android phone over Drople P2P so flutter run detects it.',
+    ),
+    'adb.portLabel': ('Port ADB HP', 'Phone ADB port'),
+    'adb.portHint': (
+      'Contoh: 5555 atau port Wireless Debugging',
+      'e.g. 5555 or Wireless Debugging port',
+    ),
+    'adb.peerLabel': ('Perangkat target', 'Target device'),
+    'adb.noPairedPeer': (
+      'Belum ada perangkat ter-pairing. Lakukan pairing di menu Perangkat dulu.',
+      'No paired device yet. Pair a device in the Devices tab first.',
+    ),
+    'adb.start': ('Mulai Tunnel ADB', 'Start ADB Tunnel'),
+    'adb.stop': ('Hentikan Tunnel', 'Stop Tunnel'),
+    'adb.active': ('Tunnel aktif di {endpoint}', 'Tunnel active on {endpoint}'),
+    'adb.targetOn': (
+      'Aktif — siap menerima koneksi ADB di port {port}',
+      'Active — ready for ADB tunnel on port {port}',
+    ),
+    'adb.targetOff': (
+      'Nonaktif — nyalakan untuk mengizinkan tunnel ADB',
+      'Off — enable to allow ADB tunnel connections',
+    ),
+    'adb.commandLabel': ('Perintah ADB', 'ADB command'),
     'qr.title': ('Pindai QR Drople', 'Scan Drople QR'),
     'qr.cameraError': ('Kamera tidak dapat digunakan', 'Camera unavailable'),
     'qr.cameraHint': (

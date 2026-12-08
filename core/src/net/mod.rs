@@ -349,3 +349,27 @@ pub fn set_receive_dir(path: &str) -> Result<()> {
         .map_err(|e| DropleError::Internal(format!("gagal membuat folder tujuan: {e}")))?;
     with_engine(|e| db::set_setting(&e.conn, node::RECEIVE_DIR_SETTING, path))
 }
+
+/// Mengaktifkan/mematikan mode target ADB Wireless Debugging di perangkat ini.
+pub fn set_adb_target(enabled: bool, port: u16) -> Result<()> {
+    handle_with(|handle| handle.set_adb_target(enabled, port))
+}
+
+/// Membuka TCP listener lokal di desktop dan meneruskannya ke port ADB peer via P2P.
+pub fn start_adb_tunnel(peer_id: &str, target_port: u16) -> Result<u16> {
+    handle_with(|handle| handle.start_adb_tunnel(peer_id, target_port))
+}
+
+/// Menutup tunnel ADB P2P aktif.
+pub fn stop_adb_tunnel() -> Result<()> {
+    handle_with(|handle| {
+        handle.stop_adb_tunnel();
+        Ok(())
+    })
+}
+
+/// Mengembalikan status tunnel ADB P2P dalam format JSON.
+pub fn adb_tunnel_status_json() -> Result<String> {
+    let status = handle_with(|handle| Ok(handle.adb_tunnel_status()))?;
+    Ok(serde_json::to_string(&status)?)
+}
