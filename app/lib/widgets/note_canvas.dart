@@ -161,6 +161,8 @@ class NoteCanvas extends StatefulWidget {
 
 class _NoteCanvasState extends State<NoteCanvas> {
   static const Size _boardSize = Size(2600, 1800);
+  static const double _maxScale = 4.0;
+  static const double _floorMinScale = 0.2;
 
   static const List<Color> _palette = [
     AppColors.onSurface,
@@ -190,6 +192,10 @@ class _NoteCanvasState extends State<NoteCanvas> {
 
   static const int _maxHistory = 50;
 
+  Size _viewportSize = Size.zero;
+  double _minScale = _floorMinScale;
+  bool _viewportClampScheduled = false;
+
   @override
   void dispose() {
     _transformController.dispose();
@@ -199,16 +205,79 @@ class _NoteCanvasState extends State<NoteCanvas> {
 
   double get _currentScale => _transformController.value.getMaxScaleOnAxis();
 
+  Size _effectiveViewport() {
+    if (!_viewportSize.isEmpty) return _viewportSize;
+    final box = context.findRenderObject() as RenderBox?;
+    return box?.size ?? Size.zero;
+  }
+
+  double _coverScale(Size viewport) {
+    if (viewport.isEmpty) return _floorMinScale;
+    final widthCover = viewport.width / _boardSize.width;
+    final heightCover = viewport.height / _boardSize.height;
+    return math.max(_floorMinScale, math.max(widthCover, heightCover));
+  }
+
+  Matrix4 _clampToCover(Matrix4 matrix, Size viewport, double minScale) {
+    if (viewport.isEmpty) return matrix;
+    final currentScale = matrix.getMaxScaleOnAxis();
+    final effectiveMaxScale = math.max(_maxScale, minScale);
+    final targetScale = currentScale.clamp(minScale, effectiveMaxScale);
+    final scaleRatio = targetScale / currentScale;
+
+    var tx = matrix.storage[12];
+    var ty = matrix.storage[13];
+    if ((scaleRatio - 1.0).abs() > 1e-9) {
+      final centerX = viewport.width / 2;
+      final centerY = viewport.height / 2;
+      tx = centerX - (centerX - tx) * scaleRatio;
+      ty = centerY - (centerY - ty) * scaleRatio;
+    }
+
+    final minTx = viewport.width - _boardSize.width * targetScale;
+    final minTy = viewport.height - _boardSize.height * targetScale;
+    tx = tx.clamp(minTx, 0.0);
+    ty = ty.clamp(minTy, 0.0);
+
+    return Matrix4.identity()
+      ..translateByDouble(tx, ty, 0, 1)
+      ..scaleByDouble(targetScale, targetScale, 1, 1);
+  }
+
+  bool _matricesMatch(Matrix4 a, Matrix4 b) {
+    for (var i = 0; i < 16; i++) {
+      if ((a.storage[i] - b.storage[i]).abs() > 1e-6) return false;
+    }
+    return true;
+  }
+
+  void _scheduleViewportClamp() {
+    final current = _transformController.value;
+    final clamped = _clampToCover(current, _viewportSize, _minScale);
+    if (_matricesMatch(current, clamped) || _viewportClampScheduled) return;
+    _viewportClampScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _viewportClampScheduled = false;
+      if (!mounted) return;
+      final value = _transformController.value;
+      final next = _clampToCover(value, _viewportSize, _minScale);
+      if (!_matricesMatch(value, next)) {
+        _transformController.value = next;
+      }
+    });
+  }
+
   void _zoomBy(double factor) {
     final current = _currentScale;
-    final target = (current * factor).clamp(0.35, 4.0);
+    final viewport = _effectiveViewport();
+    final effectiveMaxScale = math.max(_maxScale, _minScale);
+    final target = (current * factor).clamp(_minScale, effectiveMaxScale);
     final ratio = target / current;
     if ((ratio - 1.0).abs() < 0.001) return;
 
-    final box = context.findRenderObject() as RenderBox?;
-    final center = box == null
+    final center = viewport.isEmpty
         ? const Offset(200, 200)
-        : Offset(box.size.width / 2, box.size.height / 2);
+        : Offset(viewport.width / 2, viewport.height / 2);
 
     final next = Matrix4.identity()
       ..translateByDouble(center.dx, center.dy, 0, 1)
@@ -216,13 +285,20 @@ class _NoteCanvasState extends State<NoteCanvas> {
       ..translateByDouble(-center.dx, -center.dy, 0, 1)
       ..multiply(_transformController.value);
     setState(() {
-      _transformController.value = next;
+      _transformController.value = _clampToCover(next, viewport, _minScale);
     });
   }
 
   void _resetZoom() {
+    final viewport = _effectiveViewport();
+    final scale = math.max(1.0, _minScale);
+    final tx = (viewport.width - _boardSize.width * scale) / 2;
+    final ty = (viewport.height - _boardSize.height * scale) / 2;
+    final centered = Matrix4.identity()
+      ..translateByDouble(tx, ty, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
     setState(() {
-      _transformController.value = Matrix4.identity();
+      _transformController.value = _clampToCover(centered, viewport, _minScale);
     });
   }
 
@@ -288,11 +364,10 @@ class _NoteCanvasState extends State<NoteCanvas> {
     setState(() => _tool = tool);
   }
 
-  Offset _toBoard(Offset viewportPosition) {
-    final scene = _transformController.toScene(viewportPosition);
+  Offset _toBoard(Offset boardPosition) {
     return Offset(
-      scene.dx.clamp(0.0, _boardSize.width),
-      scene.dy.clamp(0.0, _boardSize.height),
+      boardPosition.dx.clamp(0.0, _boardSize.width),
+      boardPosition.dy.clamp(0.0, _boardSize.height),
     );
   }
 
@@ -675,43 +750,63 @@ class _NoteCanvasState extends State<NoteCanvas> {
         child: Stack(
           children: [
             Positioned.fill(
-              child: CustomPaint(
-                painter: _ViewportDotGridPainter(repaint: _transformController),
-                child: const SizedBox.expand(),
-              ),
-            ),
-            Positioned.fill(
-              child: Listener(
-                behavior: HitTestBehavior.opaque,
-                onPointerDown: _onPointerDown,
-                onPointerMove: _onPointerMove,
-                onPointerUp: (event) => _onPointerEnd(event, cancel: false),
-                onPointerCancel: (event) => _onPointerEnd(event, cancel: true),
-                child: MouseRegion(
-                  cursor: _tool == _CanvasTool.pan
-                      ? SystemMouseCursors.grab
-                      : SystemMouseCursors.precise,
-                  child: InteractiveViewer(
-                    transformationController: _transformController,
-                    constrained: false,
-                    boundaryMargin: const EdgeInsets.all(240),
-                    minScale: 0.35,
-                    maxScale: 4.0,
-                    panEnabled: _tool == _CanvasTool.pan,
-                    scaleEnabled: true,
-                    child: SizedBox.fromSize(
-                      size: _boardSize,
-                      child: CustomPaint(
-                        painter: _NoteCanvasPainter(
-                          strokes: widget.data.strokes,
-                          activeStroke: _activeStroke,
-                          revision: _revision,
-                          repaint: _repaintTick,
+              child: MouseRegion(
+                cursor: _tool == _CanvasTool.pan
+                    ? SystemMouseCursors.grab
+                    : SystemMouseCursors.precise,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final rawViewport = constraints.biggest;
+                    final viewport = rawViewport.isFinite
+                        ? rawViewport
+                        : _viewportSize;
+                    final minScale = _coverScale(viewport);
+                    final maxScale = math.max(_maxScale, minScale);
+                    _viewportSize = viewport;
+                    _minScale = minScale;
+                    _scheduleViewportClamp();
+                    return InteractiveViewer(
+                      transformationController: _transformController,
+                      constrained: false,
+                      boundaryMargin: EdgeInsets.zero,
+                      alignment: Alignment.topLeft,
+                      minScale: minScale,
+                      maxScale: maxScale,
+                      panEnabled: _tool == _CanvasTool.pan,
+                      scaleEnabled: true,
+                      child: SizedBox.fromSize(
+                        size: _boardSize,
+                        child: Listener(
+                          behavior: HitTestBehavior.opaque,
+                          onPointerDown: _onPointerDown,
+                          onPointerMove: _onPointerMove,
+                          onPointerUp: (event) =>
+                              _onPointerEnd(event, cancel: false),
+                          onPointerCancel: (event) =>
+                              _onPointerEnd(event, cancel: true),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              CustomPaint(
+                                painter: _BoardDotGridPainter(
+                                  viewport: viewport,
+                                  repaint: _transformController,
+                                ),
+                              ),
+                              CustomPaint(
+                                painter: _NoteCanvasPainter(
+                                  strokes: widget.data.strokes,
+                                  activeStroke: _activeStroke,
+                                  revision: _revision,
+                                  repaint: _repaintTick,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        child: const SizedBox.expand(),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -983,43 +1078,56 @@ class _NoteCanvasPreviewPainter extends CustomPainter {
       oldDelegate.strokes != strokes;
 }
 
-class _ViewportDotGridPainter extends CustomPainter {
-  _ViewportDotGridPainter({required TransformationController repaint})
-    : _controller = repaint,
-      super(repaint: repaint);
+class _BoardDotGridPainter extends CustomPainter {
+  _BoardDotGridPainter({
+    required this.viewport,
+    required TransformationController repaint,
+  }) : _controller = repaint,
+       super(repaint: repaint);
 
+  final Size viewport;
   final TransformationController _controller;
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     final matrix = _controller.value;
-    final scale = matrix.getMaxScaleOnAxis().clamp(0.35, 4.0);
+    final scale = matrix.getMaxScaleOnAxis().clamp(0.01, 100.0);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
 
-    var step = 22.0 * scale;
-    while (step < 10.0) {
-      step *= 2.0;
-    }
+    const spacing = 22.0;
+    final dotRadius = (1.0 / scale).clamp(0.2, 3.5);
 
-    final startX = (tx % step) - step;
-    final startY = (ty % step) - step;
-    final dotRadius = (1.0 * scale).clamp(0.75, 1.8);
+    var startX = spacing;
+    var startY = spacing;
+    var endX = size.width;
+    var endY = size.height;
+    if (!viewport.isEmpty) {
+      final left = -tx / scale;
+      final top = -ty / scale;
+      final right = (viewport.width - tx) / scale;
+      final bottom = (viewport.height - ty) / scale;
+      startX = math.max(spacing, (left / spacing).ceil() * spacing);
+      startY = math.max(spacing, (top / spacing).ceil() * spacing);
+      endX = math.min(size.width, right);
+      endY = math.min(size.height, bottom);
+    }
 
     final paint = Paint()
       ..color = AppColors.onSurfaceVariant.withValues(alpha: 0.16)
       ..style = PaintingStyle.fill;
 
-    for (double y = startY; y <= size.height + step; y += step) {
-      for (double x = startX; x <= size.width + step; x += step) {
+    for (double y = startY; y <= endY; y += spacing) {
+      for (double x = startX; x <= endX; x += spacing) {
         canvas.drawCircle(Offset(x, y), dotRadius, paint);
       }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _ViewportDotGridPainter oldDelegate) =>
-      oldDelegate._controller != _controller;
+  bool shouldRepaint(covariant _BoardDotGridPainter oldDelegate) =>
+      oldDelegate._controller != _controller || oldDelegate.viewport != viewport;
 }
 
 class _NoteCanvasPainter extends CustomPainter {

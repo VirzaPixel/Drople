@@ -31,6 +31,15 @@ pub enum WireMessage {
     FileCancel {
         transfer_id: String,
     },
+    DisconnectNotice,
+    AdbProbe {
+        port: u16,
+    },
+    AdbProbeResult {
+        ready: bool,
+        port: u16,
+        message: String,
+    },
     TunnelOpen {
         tunnel_id: String,
         target_port: u16,

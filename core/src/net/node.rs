@@ -59,6 +59,12 @@ const REDIAL_MAX_DELAY: Duration = Duration::from_secs(30);
 const MAX_REDIAL_ATTEMPTS: u32 = 8;
 /// Umur maksimum penanda dial yang masih dianggap berjalan.
 const DIAL_INFLIGHT_TTL: Duration = Duration::from_secs(15);
+/// Batas waktu peer Android memeriksa port ADB lokalnya.
+const ADB_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Batas waktu koneksi TCP ke port ADB lokal di perangkat Android.
+const ADB_TARGET_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Tenggang agar pemberitahuan putus manual terkirim sebelum transport ditutup.
+const DISCONNECT_NOTICE_GRACE: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PeerEntry {
@@ -171,6 +177,19 @@ enum NetworkCommand {
         peer_id: String,
         target_port: u16,
         reply: std::sync::mpsc::Sender<Result<u16>>,
+    },
+    AdbProbeOutcome {
+        peer_id: PeerId,
+        target_port: u16,
+        ready: bool,
+        message: String,
+        reply: std::sync::mpsc::Sender<Result<u16>>,
+    },
+    AdbProbeReply {
+        channel: request_response::ResponseChannel<WireMessage>,
+        ready: bool,
+        port: u16,
+        message: String,
     },
     StopAdbTunnel,
     TunnelLocalAccepted {
@@ -298,7 +317,9 @@ impl TunnelSession {
     }
 
     fn should_close(&self) -> bool {
-        self.close_at_seq.map(|s| self.next_seq >= s).unwrap_or(false)
+        self.close_at_seq
+            .map(|s| self.next_seq >= s)
+            .unwrap_or(false)
     }
 }
 
@@ -306,6 +327,18 @@ struct PendingTunnel {
     tunnel_id: String,
     peer: PeerId,
     stream: tokio::net::TcpStream,
+}
+
+struct PendingAdbProbe {
+    peer: PeerId,
+    target_port: u16,
+    reply: std::sync::mpsc::Sender<Result<u16>>,
+    started: Instant,
+}
+
+struct PendingDisconnect {
+    peer: PeerId,
+    started: Instant,
 }
 
 struct ReconnectState {
@@ -328,6 +361,8 @@ struct WireState {
     reconnects: HashMap<PeerId, ReconnectState>,
     tunnels: HashMap<String, TunnelSession>,
     pending_tunnels: HashMap<request_response::OutboundRequestId, PendingTunnel>,
+    adb_probes: HashMap<request_response::OutboundRequestId, PendingAdbProbe>,
+    pending_disconnects: HashMap<request_response::OutboundRequestId, PendingDisconnect>,
     tunnel_listener: Option<tokio::task::AbortHandle>,
 }
 
@@ -480,9 +515,11 @@ impl NodeHandle {
                 reply,
             })
             .map_err(|_| DropleError::NotConnected)?;
-        match rx.recv_timeout(Duration::from_secs(5)) {
+        match rx.recv_timeout(Duration::from_secs(12)) {
             Ok(result) => result,
-            Err(_) => Err(DropleError::NotConnected),
+            Err(_) => Err(DropleError::Network(
+                "perangkat target tidak merespons pemeriksaan ADB. Pastikan Drople di HP aktif dan berada di jaringan yang sama.".into(),
+            )),
         }
     }
 
@@ -671,6 +708,8 @@ async fn run(
                 file_watchdog(&mut swarm, &mut wire, &db_conn, &shared);
                 pairing_watchdog(&mut swarm, &mut wire, &shared);
                 reconnect_watchdog(&mut swarm, &mut wire, &shared, relay_addr.as_ref());
+                adb_probe_watchdog(&mut wire);
+                disconnect_watchdog(&mut swarm, &mut wire);
             }
             event = swarm.select_next_some() => {
                 handle_swarm_event(
@@ -778,7 +817,6 @@ async fn run(
                             wire.pairing_started.remove(&peer);
                             wire.dialing.remove(&peer);
                             wire.reconnects.remove(&peer);
-                            let _ = swarm.disconnect_peer_id(peer);
                             set_connected(&shared, &db_conn, &peer, false);
                             if let Ok(mut state) = shared.lock() {
                                 state.pending_approvals.remove(&peer_id);
@@ -794,6 +832,8 @@ async fn run(
                                 );
                             }
                             fail_peer_transfers(&mut wire, &db_conn, &peer);
+                            stop_tunnel_for_peer(&mut swarm, &shared, &mut wire, &peer);
+                            request_peer_disconnect(&mut swarm, &mut wire, peer);
                         }
                     }
                     Ok(NetworkCommand::ApprovePeer(peer_id)) => {
@@ -908,8 +948,57 @@ async fn run(
                         target_port,
                         reply,
                     }) => {
+                        let peer = match peer_id.parse::<PeerId>() {
+                            Ok(peer) => peer,
+                            Err(_) => {
+                                let _ = reply.send(Err(DropleError::InvalidInput(
+                                    "peer id tidak valid".into(),
+                                )));
+                                continue;
+                            }
+                        };
+                        if !is_peer_paired(&shared, &peer) {
+                            let _ = reply.send(Err(DropleError::Network(
+                                "perangkat belum di-pairing dengan Drople".into(),
+                            )));
+                            continue;
+                        }
+                        if !peer_is_connected(&shared, &peer) {
+                            let _ = reply.send(Err(DropleError::Network(
+                                "perangkat target belum terhubung. Pastikan Drople di HP terbuka dan berada di jaringan yang sama.".into(),
+                            )));
+                            continue;
+                        }
+                        let effective_target = if target_port == 0 { 5555 } else { target_port };
+                        let request_id = swarm.behaviour_mut().wire.send_request(
+                            &peer,
+                            WireMessage::AdbProbe {
+                                port: effective_target,
+                            },
+                        );
+                        wire.adb_probes.insert(
+                            request_id,
+                            PendingAdbProbe {
+                                peer,
+                                target_port: effective_target,
+                                reply,
+                                started: Instant::now(),
+                            },
+                        );
+                    }
+                    Ok(NetworkCommand::AdbProbeOutcome {
+                        peer_id,
+                        target_port,
+                        ready,
+                        message,
+                        reply,
+                    }) => {
+                        if !ready {
+                            let _ = reply.send(Err(DropleError::Network(message)));
+                            continue;
+                        }
                         let result = start_adb_tunnel_listener(
-                            &peer_id,
+                            &peer_id.to_string(),
                             target_port,
                             &shared,
                             &mut wire,
@@ -917,6 +1006,21 @@ async fn run(
                         )
                         .await;
                         let _ = reply.send(result);
+                    }
+                    Ok(NetworkCommand::AdbProbeReply {
+                        channel,
+                        ready,
+                        port,
+                        message,
+                    }) => {
+                        let _ = swarm.behaviour_mut().wire.send_response(
+                            channel,
+                            WireMessage::AdbProbeResult {
+                                ready,
+                                port,
+                                message,
+                            },
+                        );
                     }
                     Ok(NetworkCommand::StopAdbTunnel) => {
                         if let Some(handle) = wire.tunnel_listener.take() {
@@ -1367,8 +1471,30 @@ fn handle_swarm_event(
         SwarmEvent::ConnectionEstablished { peer_id, .. } => {
             wire.dialing.remove(&peer_id);
             wire.reconnects.remove(&peer_id);
+            if wire.manually_disconnected.contains(&peer_id) {
+                set_connected(shared, db_conn, &peer_id, false);
+                if let Ok(mut state) = shared.lock() {
+                    if let Some(entry) = state.peers.get_mut(&peer_id.to_string()) {
+                        entry.connected = false;
+                        entry.connecting = false;
+                        entry.paired = false;
+                    }
+                }
+                request_peer_disconnect(swarm, wire, peer_id);
+                return;
+            }
             set_connected(shared, db_conn, &peer_id, true);
-            upsert_peer(shared, db_conn, &peer_id, None, &[], Some(true), None, None, None);
+            upsert_peer(
+                shared,
+                db_conn,
+                &peer_id,
+                None,
+                &[],
+                Some(true),
+                None,
+                None,
+                None,
+            );
             let mut needs_pairing = wire.pairing_outbound.remove(&peer_id);
             if !needs_pairing && wire.pairing_started.contains_key(&peer_id) {
                 needs_pairing = shared
@@ -1498,14 +1624,7 @@ fn handle_swarm_event(
                         if !full.iter().any(|p| matches!(p, Protocol::P2p(_))) {
                             full.push(Protocol::P2p(peer_id));
                         }
-                        dial_peer_tracked(
-                            swarm,
-                            wire,
-                            peer_id,
-                            &[full.to_string()],
-                            None,
-                            false,
-                        );
+                        dial_peer_tracked(swarm, wire, peer_id, &[full.to_string()], None, false);
                     }
                 }
             }
@@ -2171,7 +2290,9 @@ fn reconnect_watchdog(
                     entry
                         .map(|entry| entry.paired || entry.connecting)
                         .unwrap_or(false),
-                    entry.map(|entry| entry.addresses.clone()).unwrap_or_default(),
+                    entry
+                        .map(|entry| entry.addresses.clone())
+                        .unwrap_or_default(),
                 )
             })
             .unwrap_or((false, Vec::new()));
@@ -2325,6 +2446,8 @@ fn handle_wire_event(
             } => {
                 if matches!(request, WireMessage::PairingRequest) {
                     let id = peer.to_string();
+                    wire.manually_disconnected.remove(&peer);
+                    wire.reconnects.remove(&peer);
                     let blocked = shared
                         .lock()
                         .map(|state| {
@@ -2335,10 +2458,10 @@ fn handle_wire_event(
                         })
                         .unwrap_or(false);
                     if blocked {
-                        let _ = swarm.behaviour_mut().wire.send_response(
-                            channel,
-                            WireMessage::PairingResult { accepted: false },
-                        );
+                        let _ = swarm
+                            .behaviour_mut()
+                            .wire
+                            .send_response(channel, WireMessage::PairingResult { accepted: false });
                         return;
                     }
                     if let Ok(mut state) = shared.lock() {
@@ -2373,6 +2496,18 @@ fn handle_wire_event(
                     );
                     return;
                 }
+                if let WireMessage::AdbProbe { port } = request {
+                    handle_adb_probe(&peer, port, channel, shared, cmd_tx);
+                    return;
+                }
+                if let WireMessage::DisconnectNotice = &request {
+                    handle_remote_disconnect(&peer, swarm, wire, shared, db_conn);
+                    let _ = swarm
+                        .behaviour_mut()
+                        .wire
+                        .send_response(channel, WireMessage::ack("disconnected"));
+                    return;
+                }
                 if let WireMessage::TunnelOpen {
                     tunnel_id,
                     target_port,
@@ -2402,6 +2537,16 @@ fn handle_wire_event(
             request_id, error, ..
         } => {
             let _ = error;
+            if let Some(pending) = wire.pending_disconnects.remove(&request_id) {
+                let _ = swarm.disconnect_peer_id(pending.peer);
+                return;
+            }
+            if let Some(probe) = wire.adb_probes.remove(&request_id) {
+                let _ = probe.reply.send(Err(DropleError::Network(
+                    "gagal menghubungi perangkat target untuk pemeriksaan ADB. Pastikan Drople di HP aktif dan terhubung.".into(),
+                )));
+                return;
+            }
             let Some(action) = wire.pending.remove(&request_id) else {
                 return;
             };
@@ -2451,7 +2596,9 @@ fn handle_wire_response(
                         entry.connecting = false;
                         entry.paired = accepted;
                     }
-                    state.pairing_notifications.push((peer.to_string(), accepted));
+                    state
+                        .pairing_notifications
+                        .push((peer.to_string(), accepted));
                 }
                 if !accepted {
                     let _ = swarm.disconnect_peer_id(peer);
@@ -2460,7 +2607,27 @@ fn handle_wire_response(
         }
         // Catatan bersifat lokal per perangkat; delta dari peer tidak diterapkan.
         WireMessage::Sync { .. } => {}
+        WireMessage::AdbProbeResult {
+            ready,
+            port,
+            message,
+        } => {
+            let Some(probe) = wire.adb_probes.remove(&request_id) else {
+                return;
+            };
+            let _ = cmd_tx.send_blocking(NetworkCommand::AdbProbeOutcome {
+                peer_id: probe.peer,
+                target_port: if port > 0 { port } else { probe.target_port },
+                ready,
+                message,
+                reply: probe.reply,
+            });
+        }
         WireMessage::Ack { ok, message } => {
+            if let Some(pending) = wire.pending_disconnects.remove(&request_id) {
+                let _ = swarm.disconnect_peer_id(pending.peer);
+                return;
+            }
             if let Some(pending) = wire.pending_tunnels.remove(&request_id) {
                 if ok {
                     let write_tx = spawn_tcp_relay(
@@ -2663,6 +2830,15 @@ fn handle_incoming_request(
             }
             WireMessage::ack("transfer dibatalkan")
         }
+        WireMessage::AdbProbe { .. } => {
+            WireMessage::nack("pemeriksaan ADB harus diproses oleh handler probe")
+        }
+        WireMessage::AdbProbeResult { .. } => {
+            WireMessage::nack("hasil pemeriksaan ADB tidak valid sebagai permintaan")
+        }
+        WireMessage::DisconnectNotice => {
+            WireMessage::nack("pemberitahuan putus harus diproses oleh handler khusus")
+        }
         WireMessage::TunnelOpen { .. } => {
             WireMessage::nack("tunnel open harus diproses oleh handler tunnel")
         }
@@ -2715,6 +2891,200 @@ fn is_peer_paired(shared: &Arc<Mutex<SharedState>>, peer: &PeerId) -> bool {
         .lock()
         .map(|s| s.peers.get(&id).map(|e| e.paired).unwrap_or(false))
         .unwrap_or(false)
+}
+
+fn handle_adb_probe(
+    peer: &PeerId,
+    port: u16,
+    channel: request_response::ResponseChannel<WireMessage>,
+    shared: &Arc<Mutex<SharedState>>,
+    cmd_tx: &async_channel::Sender<NetworkCommand>,
+) {
+    if !is_peer_paired(shared, peer) {
+        let _ = cmd_tx.send_blocking(NetworkCommand::AdbProbeReply {
+            channel,
+            ready: false,
+            port,
+            message: "perangkat belum di-pairing dengan Drople".into(),
+        });
+        return;
+    }
+
+    let (enabled, configured_port) = shared
+        .lock()
+        .map(|s| (s.adb_target_enabled, s.adb_target_port))
+        .unwrap_or((false, 5555));
+    let cmd_tx = cmd_tx.clone();
+    tokio::spawn(async move {
+        if !enabled {
+            let _ = cmd_tx
+                .send(NetworkCommand::AdbProbeReply {
+                    channel,
+                    ready: false,
+                    port,
+                    message: "mode target ADB belum diaktifkan di perangkat Android".to_string(),
+                })
+                .await;
+            return;
+        }
+        let effective = if port > 0 {
+            port
+        } else if configured_port > 0 {
+            configured_port
+        } else {
+            5555
+        };
+        let checked = tokio::time::timeout(
+            ADB_TARGET_CONNECT_TIMEOUT,
+            tokio::net::TcpStream::connect(("127.0.0.1", effective)),
+        )
+        .await;
+        let (ready, message) = match checked {
+            Ok(Ok(_stream)) => (true, String::new()),
+            Ok(Err(_)) | Err(_) => (
+                false,
+                format!(
+                    "port {effective} tidak menerima koneksi ADB di perangkat Android — aktifkan Wireless debugging dan pakai port yang tampil di layar HP"
+                ),
+            ),
+        };
+        let _ = cmd_tx
+            .send(NetworkCommand::AdbProbeReply {
+                channel,
+                ready,
+                port: effective,
+                message,
+            })
+            .await;
+    });
+}
+
+fn adb_probe_watchdog(wire: &mut WireState) {
+    let now = Instant::now();
+    let expired: Vec<request_response::OutboundRequestId> = wire
+        .adb_probes
+        .iter()
+        .filter(|(_, probe)| now.duration_since(probe.started) >= ADB_PROBE_TIMEOUT)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in expired {
+        if let Some(probe) = wire.adb_probes.remove(&id) {
+            let _ = probe.reply.send(Err(DropleError::Network(
+                "perangkat target tidak merespons pemeriksaan ADB. Pastikan Drople di HP aktif dan berada di jaringan yang sama.".into(),
+            )));
+        }
+    }
+}
+
+fn request_peer_disconnect(
+    swarm: &mut Swarm<DropleBehaviour>,
+    wire: &mut WireState,
+    peer: PeerId,
+) {
+    if !swarm.is_connected(&peer) {
+        let _ = swarm.disconnect_peer_id(peer);
+        return;
+    }
+    if wire
+        .pending_disconnects
+        .values()
+        .any(|pending| pending.peer == peer)
+    {
+        return;
+    }
+    let request_id = swarm
+        .behaviour_mut()
+        .wire
+        .send_request(&peer, WireMessage::DisconnectNotice);
+    wire.pending_disconnects.insert(
+        request_id,
+        PendingDisconnect {
+            peer,
+            started: Instant::now(),
+        },
+    );
+}
+
+fn disconnect_watchdog(swarm: &mut Swarm<DropleBehaviour>, wire: &mut WireState) {
+    let now = Instant::now();
+    let expired: Vec<request_response::OutboundRequestId> = wire
+        .pending_disconnects
+        .iter()
+        .filter(|(_, pending)| now.duration_since(pending.started) >= DISCONNECT_NOTICE_GRACE)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in expired {
+        if let Some(pending) = wire.pending_disconnects.remove(&id) {
+            let _ = swarm.disconnect_peer_id(pending.peer);
+        }
+    }
+}
+
+fn handle_remote_disconnect(
+    peer: &PeerId,
+    swarm: &mut Swarm<DropleBehaviour>,
+    wire: &mut WireState,
+    shared: &Arc<Mutex<SharedState>>,
+    db_conn: &Option<Connection>,
+) {
+    let id = peer.to_string();
+    wire.manually_disconnected.insert(*peer);
+    wire.pairing_outbound.remove(peer);
+    wire.pairing_started.remove(peer);
+    wire.pairing_inbound.remove(&id);
+    wire.dialing.remove(peer);
+    wire.reconnects.remove(peer);
+    set_connected(shared, db_conn, peer, false);
+    if let Ok(mut state) = shared.lock() {
+        state.pending_approvals.remove(&id);
+        if let Some(entry) = state.peers.get_mut(&id) {
+            entry.connected = false;
+            entry.connecting = false;
+            entry.paired = false;
+        }
+    }
+    fail_peer_transfers(wire, db_conn, peer);
+    stop_tunnel_for_peer(swarm, shared, wire, peer);
+}
+
+fn stop_tunnel_for_peer(
+    swarm: &mut Swarm<DropleBehaviour>,
+    shared: &Arc<Mutex<SharedState>>,
+    wire: &mut WireState,
+    peer: &PeerId,
+) {
+    let peer_id = peer.to_string();
+    let active_for_peer = shared
+        .lock()
+        .map(|s| s.adb_tunnel_peer_id.as_deref() == Some(peer_id.as_str()))
+        .unwrap_or(false);
+    if active_for_peer {
+        if let Some(handle) = wire.tunnel_listener.take() {
+            handle.abort();
+        }
+        if let Ok(mut state) = shared.lock() {
+            state.adb_tunnel_active = false;
+            state.adb_tunnel_local_port = 0;
+            state.adb_tunnel_peer_id = None;
+        }
+    }
+    let tunnel_ids: Vec<String> = wire
+        .tunnels
+        .iter()
+        .filter(|(_, session)| session.peer == *peer)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for tunnel_id in tunnel_ids {
+        if wire.tunnels.remove(&tunnel_id).is_some() {
+            let _ = swarm.behaviour_mut().wire.send_request(
+                peer,
+                WireMessage::TunnelClose {
+                    tunnel_id,
+                    seq: 0,
+                },
+            );
+        }
+    }
 }
 
 async fn start_adb_tunnel_listener(
@@ -2821,8 +3191,7 @@ fn handle_tunnel_open(
     tokio::spawn(async move {
         match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
             Ok(stream) => {
-                let write_tx =
-                    spawn_tcp_relay(stream, peer_id, tunnel_id.clone(), cmd_tx.clone());
+                let write_tx = spawn_tcp_relay(stream, peer_id, tunnel_id.clone(), cmd_tx.clone());
                 let _ = cmd_tx
                     .send(NetworkCommand::TunnelConnectResult {
                         tunnel_id,
@@ -3121,8 +3490,7 @@ mod tests {
 
     #[test]
     fn approve_unknown_file_offer_errors() {
-        let node =
-            spawn(Keypair::generate_ed25519(), None, "Test Device".into()).expect("spawn");
+        let node = spawn(Keypair::generate_ed25519(), None, "Test Device".into()).expect("spawn");
         node.wait_listen_addr(Duration::from_secs(5));
 
         let approve = node.approve_file_offer("transfer-tidak-ada");
@@ -3250,7 +3618,8 @@ mod tests {
         let echo_listener = TcpListener::bind("127.0.0.1:0").expect("bind echo");
         let echo_port = echo_listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            if let Ok((mut conn, _)) = echo_listener.accept() {
+            for stream in echo_listener.incoming() {
+                let Ok(mut conn) = stream else { break };
                 let mut buf = [0u8; 64];
                 if let Ok(n) = conn.read(&mut buf) {
                     let _ = conn.write_all(&buf[..n]);
@@ -3258,10 +3627,8 @@ mod tests {
             }
         });
 
-        let node_a =
-            spawn(Keypair::generate_ed25519(), None, "Desktop".into()).expect("spawn A");
-        let node_b =
-            spawn(Keypair::generate_ed25519(), None, "Android".into()).expect("spawn B");
+        let node_a = spawn(Keypair::generate_ed25519(), None, "Desktop".into()).expect("spawn A");
+        let node_b = spawn(Keypair::generate_ed25519(), None, "Android".into()).expect("spawn B");
         node_a.wait_listen_addr(Duration::from_secs(3));
         node_b.wait_listen_addr(Duration::from_secs(3));
 
@@ -3295,6 +3662,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(paired, "kedua node harus berhasil pairing");
+
+        let err = node_a
+            .start_adb_tunnel(&peer_b, echo_port)
+            .expect_err("tunnel harus gagal saat mode target mati");
+        assert!(
+            err.to_string().contains("mode target ADB belum diaktifkan"),
+            "pesan error harus menjelaskan mode target: {err}"
+        );
+
+        let dead_listener = TcpListener::bind("127.0.0.1:0").expect("bind dead");
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+        node_b
+            .set_adb_target(true, dead_port)
+            .expect("set target dead");
+        let err = node_a
+            .start_adb_tunnel(&peer_b, dead_port)
+            .expect_err("tunnel harus gagal saat port tidak listen");
+        assert!(
+            err.to_string().contains("tidak menerima koneksi ADB"),
+            "pesan error harus menjelaskan port: {err}"
+        );
 
         node_b.set_adb_target(true, echo_port).expect("set target");
         let local_port = node_a

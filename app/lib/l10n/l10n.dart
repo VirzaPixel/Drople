@@ -556,6 +556,58 @@ class L10n {
       'Off — enable to allow ADB tunnel connections',
     ),
     'adb.commandLabel': ('Perintah ADB', 'ADB command'),
+    'adb.setupTitle': ('Langkah setup', 'Setup steps'),
+    'adb.androidStep1': (
+      'Aktifkan Opsi Pengembang > Wireless debugging di HP Android.',
+      'Enable Developer options > Wireless debugging on the Android phone.',
+    ),
+    'adb.androidStep2': (
+      'Catat/salin PORT Wireless debugging yang tampil di layar HP — biasanya BUKAN 5555.',
+      'Note/copy the Wireless debugging PORT shown on the phone — it is usually NOT 5555.',
+    ),
+    'adb.androidStep3': (
+      'Nyalakan "Mode Target ADB" di Drople, lalu isi port yang sama.',
+      'Turn on "ADB Target Mode" in Drople, then enter the same port.',
+    ),
+    'adb.androidStep4': (
+      'Pastikan HP dan desktop berada di jaringan yang sama dan sudah ter-pairing.',
+      'Keep the phone and desktop on the same network and paired.',
+    ),
+    'adb.hostStep1': (
+      'Di HP Android: aktifkan Opsi Pengembang > Wireless debugging.',
+      'On the Android phone: enable Developer options > Wireless debugging.',
+    ),
+    'adb.hostStep2': (
+      'Catat/salin PORT Wireless debugging di layar HP — biasanya BUKAN 5555.',
+      'Note/copy the Wireless debugging PORT on the phone — it is usually NOT 5555.',
+    ),
+    'adb.hostStep3': (
+      'Di HP Android: nyalakan "Mode Target ADB" dan isi port yang sama.',
+      'On the Android phone: turn on "ADB Target Mode" and enter the same port.',
+    ),
+    'adb.hostStep4': (
+      'Pastikan HP dan desktop di jaringan yang sama serta sudah ter-pairing.',
+      'Keep the phone and desktop on the same network and paired.',
+    ),
+    'adb.targetPortChecking': (
+      'Memeriksa port {port}...',
+      'Checking port {port}...',
+    ),
+    'adb.targetPortReachable': (
+      'Port {port} menerima koneksi ADB di HP ini.',
+      'Port {port} accepts ADB connections on this phone.',
+    ),
+    'adb.targetPortUnreachable': (
+      'Port {port} belum menerima koneksi ADB. Aktifkan Wireless debugging dan pakai port yang tampil di layar HP.',
+      'Port {port} is not accepting ADB connections. Enable Wireless debugging and use the port shown on the phone.',
+    ),
+    'adb.desktopNote': (
+      'Jalankan perintah ini di desktop ini; port di atas hanya ada di desktop ini.',
+      'Run this command on THIS desktop; the port above only exists on this desktop.',
+    ),
+    'adb.failTitle': ('Tunnel ADB gagal dibuka', 'Failed to open ADB tunnel'),
+    'adb.retry': ('Coba lagi', 'Retry'),
+    'adb.cancel': ('Batal', 'Cancel'),
     'qr.title': ('Pindai QR Drople', 'Scan Drople QR'),
     'qr.cameraError': ('Kamera tidak dapat digunakan', 'Camera unavailable'),
     'qr.cameraHint': (

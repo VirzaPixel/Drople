@@ -2,76 +2,94 @@ import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import 'ui.dart';
 
+/// Animated Drople splash.
+///
+/// The widget owns two tickers only:
+///  * [_ambientController] drives both the rotating arc and the loading bar
+///    sweep (one continuous 1600 ms loop).
+///  * [_rippleController] drives the one-shot ready ripple, which also fills
+///    the loading bar.
+///
+/// A short intro animation is folded into the painters, so the whole screen is
+/// never wrapped in nested [FadeTransition]/[ScaleTransition] layers (which
+/// would force a `saveLayer` per frame).
 class SplashView extends StatefulWidget {
-  const SplashView({super.key, required this.stage});
+  const SplashView({
+    super.key,
+    required this.stage,
+    this.exiting = false,
+    this.onSettled,
+  });
 
   final int stage;
+
+  /// When true the splash must settle and stop animating even if [stage] is
+  /// still below 2 (used by the bootstrap error path).
+  final bool exiting;
+
+  /// Called once the ready ripple has fully completed and the resulting clean
+  /// frame has been rendered. HomeShell only starts the crossfade after this.
+  final VoidCallback? onSettled;
 
   @override
   State<SplashView> createState() => _SplashViewState();
 }
 
 class _SplashViewState extends State<SplashView> with TickerProviderStateMixin {
-  late final AnimationController _entryController;
-  late final AnimationController _spinController;
-  late final AnimationController _rippleController;
-  late final AnimationController _pulseController;
-  late final AnimationController _barController;
-  late final AnimationController _fillController;
-
-  late final Listenable _stageListenable;
-  late final Listenable _barListenable;
-  late final Listenable _markListenable;
-
-  bool _reduceMotion = false;
+  static const Duration _entryDuration = Duration(milliseconds: 380);
+  static const Duration _ambientDuration = Duration(milliseconds: 1600);
+  static const Duration _rippleDuration = Duration(milliseconds: 720);
 
   static const double _stageSize = 264;
   static const double _markSize = 64;
   static const double _barWidth = 136;
+
+  late final AnimationController _entryController;
+  late final AnimationController _ambientController;
+  late final AnimationController _rippleController;
+
+  late final Listenable _stageListenable;
+  late final Listenable _barListenable;
+
+  bool _reduceMotion = false;
+  bool _firstFrameRendered = false;
+  bool _settledNotified = false;
+  int _settleEpoch = 0;
+
+  bool get _readyStage => widget.stage >= 2;
 
   @override
   void initState() {
     super.initState();
     _entryController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 420),
-    )..forward();
-    _spinController = AnimationController(
+      duration: _entryDuration,
+    );
+    _ambientController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    )..repeat();
+      duration: _ambientDuration,
+    );
     _rippleController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 950),
+      duration: _rippleDuration,
     );
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 520),
-    );
-    _barController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat();
-    _fillController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 420),
-    );
+    _rippleController.addStatusListener(_onRippleStatusChanged);
     _stageListenable = Listenable.merge([
-      _spinController,
+      _entryController,
+      _ambientController,
       _rippleController,
-      _pulseController,
     ]);
-    _barListenable = Listenable.merge([_barController, _fillController]);
-    _markListenable = Listenable.merge([_rippleController, _pulseController]);
-    if (widget.stage >= 2) {
-      _startRipple();
-    }
+    _barListenable = Listenable.merge([
+      _entryController,
+      _ambientController,
+      _rippleController,
+    ]);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onFirstFrame());
   }
 
   @override
@@ -80,15 +98,22 @@ class _SplashViewState extends State<SplashView> with TickerProviderStateMixin {
     final reduce = MediaQuery.of(context).disableAnimations;
     if (reduce == _reduceMotion) return;
     _reduceMotion = reduce;
+    if (!_firstFrameRendered) return;
     if (reduce) {
-      _spinController.stop();
-      _barController.stop();
-    } else {
-      if (!_spinController.isAnimating && widget.stage < 2) {
-        _spinController.repeat();
+      _entryController.value = 1;
+      _ambientController.stop();
+      if (_rippleController.isAnimating) {
+        _rippleController.value = 1;
       }
-      if (!_barController.isAnimating && widget.stage < 2) {
-        _barController.repeat();
+      if (_readyStage || widget.exiting) {
+        _scheduleSettledAfterFrame();
+      }
+    } else {
+      if (!_readyStage && !widget.exiting) {
+        _startAmbient();
+      } else if (!_rippleController.isAnimating &&
+          _rippleController.value < 1) {
+        _rippleController.forward();
       }
     }
   }
@@ -97,44 +122,97 @@ class _SplashViewState extends State<SplashView> with TickerProviderStateMixin {
   void didUpdateWidget(covariant SplashView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.stage >= 2 && oldWidget.stage < 2) {
-      _startRipple();
+      _settledNotified = false;
+      _beginSettle();
     } else if (widget.stage < 2 && oldWidget.stage >= 2) {
-      _resetProgress();
+      _resetForLoading();
+    }
+    if (widget.exiting && !oldWidget.exiting) {
+      _beginSettle();
     }
   }
 
-  void _startRipple() {
-    _spinController.stop();
-    _barController.stop();
-    _fillController.forward(from: 0);
-    _rippleController.forward(from: 0);
+  void _onFirstFrame() {
+    _firstFrameRendered = true;
+    if (!mounted) return;
+    if (_reduceMotion) {
+      _entryController.value = 1;
+      if (_readyStage || widget.exiting) {
+        _rippleController.value = 1;
+        _scheduleSettledAfterFrame();
+      }
+      return;
+    }
+    _entryController.forward(from: 0);
+    if (_readyStage || widget.exiting) {
+      _beginSettle();
+    } else {
+      _startAmbient();
+    }
   }
 
-  void _resetProgress() {
+  void _startAmbient() {
+    if (_reduceMotion) return;
+    if (!_ambientController.isAnimating) {
+      _ambientController.repeat();
+    }
+  }
+
+  void _beginSettle() {
+    _ambientController.stop();
+    if (_reduceMotion) {
+      _rippleController.value = 1;
+      _scheduleSettledAfterFrame();
+      return;
+    }
+    if (_rippleController.isAnimating) {
+      // Already rippling: let it finish instead of restarting mid-animation.
+      return;
+    }
+    if (_rippleController.value >= 1) {
+      _scheduleSettledAfterFrame();
+      return;
+    }
+    _rippleController.forward();
+  }
+
+  void _resetForLoading() {
+    _settleEpoch++;
+    _settledNotified = false;
     _rippleController.reset();
-    _fillController.value = 0;
     if (!_reduceMotion) {
-      _spinController.repeat();
-      _barController.repeat();
+      _startAmbient();
     }
+  }
+
+  void _onRippleStatusChanged(AnimationStatus status) {
+    if (status == AnimationStatus.completed) {
+      _scheduleSettledAfterFrame();
+    }
+  }
+
+  void _scheduleSettledAfterFrame() {
+    if (_settledNotified) return;
+    final epoch = _settleEpoch;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || epoch != _settleEpoch) return;
+      _notifySettled();
+    });
+  }
+
+  void _notifySettled() {
+    if (_settledNotified) return;
+    _settledNotified = true;
+    widget.onSettled?.call();
   }
 
   @override
   void dispose() {
+    _rippleController.removeStatusListener(_onRippleStatusChanged);
     _entryController.dispose();
-    _spinController.dispose();
+    _ambientController.dispose();
     _rippleController.dispose();
-    _pulseController.dispose();
-    _barController.dispose();
-    _fillController.dispose();
     super.dispose();
-  }
-
-  void _handleTap() {
-    HapticFeedback.selectionClick();
-    if (!_reduceMotion) {
-      _pulseController.forward(from: 0);
-    }
   }
 
   String _stepLabel(L10n l) => switch (widget.stage) {
@@ -147,124 +225,102 @@ class _SplashViewState extends State<SplashView> with TickerProviderStateMixin {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l = context.l10n;
-    final entry = CurvedAnimation(
-      parent: _entryController,
-      curve: Curves.easeOutCubic,
-    );
+    final switchDuration = _reduceMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 220);
     return Center(
-      child: FadeTransition(
-        opacity: entry,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.98, end: 1).animate(entry),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _handleTap,
-                  child: SizedBox(
-                    width: _stageSize,
-                    height: _stageSize,
-                    child: RepaintBoundary(
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          CustomPaint(
-                            painter: _SplashPainter(
-                              stage: widget.stage,
-                              spin: _spinController,
-                              ripple: _rippleController,
-                              pulse: _pulseController,
-                              repaint: _stageListenable,
-                            ),
-                          ),
-                          Center(
-                            child: AnimatedBuilder(
-                              animation: _markListenable,
-                              builder: (context, child) {
-                                final rippleValue = _rippleController.value;
-                                final settle = Curves.easeInOutCubic.transform(
-                                  (rippleValue / 0.3).clamp(0.0, 1.0),
-                                );
-                                final pulse = _pulseController.isAnimating
-                                    ? math.sin(
-                                        math.pi * _pulseController.value,
-                                      )
-                                    : 0.0;
-                                return Transform.scale(
-                                  scale: 1 + 0.05 * settle + 0.035 * pulse,
-                                  child: child,
-                                );
-                              },
-                              child: Container(
-                                width: _markSize,
-                                height: _markSize,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: AppColors.surfaceContainer.withValues(
-                                    alpha: 0.72,
-                                  ),
-                                  border: Border.all(
-                                    color: AppColors.primary.withValues(
-                                      alpha: 0.16,
-                                    ),
-                                  ),
-                                ),
-                                alignment: Alignment.center,
-                                child: const BrandMark(size: 52),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Drople',
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    letterSpacing: -0.4,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 20,
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 240),
-                    switchInCurve: Curves.easeOut,
-                    switchOutCurve: Curves.easeIn,
-                    transitionBuilder: (child, animation) =>
-                        FadeTransition(opacity: animation, child: child),
-                    child: Text(
-                      _stepLabel(l),
-                      key: ValueKey(widget.stage),
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: AppColors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: _barWidth,
-                  height: 3,
-                  child: RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: _stageSize,
+              height: _stageSize,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(
                     child: CustomPaint(
-                      painter: _LoadingBarPainter(
-                        sweep: _barController,
-                        fill: _fillController,
-                        repaint: _barListenable,
+                      painter: _SplashPainter(
+                        entry: _entryController,
+                        spin: _ambientController,
+                        ripple: _rippleController,
+                        repaint: _stageListenable,
                       ),
                     ),
                   ),
-                ),
-              ],
+                  Center(
+                    child: RepaintBoundary(
+                      child: Container(
+                        width: _markSize,
+                        height: _markSize,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AppColors.surfaceContainer.withValues(
+                            alpha: 0.72,
+                          ),
+                          border: Border.all(
+                            color: AppColors.primary.withValues(alpha: 0.16),
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: const BrandMark(size: 52),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+            const SizedBox(height: 6),
+            Text(
+              'Drople',
+              style: theme.textTheme.headlineMedium?.copyWith(
+                letterSpacing: -0.4,
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 20,
+              child: AnimatedSwitcher(
+                duration: switchDuration,
+                switchInCurve: Curves.easeOut,
+                switchOutCurve: Curves.easeIn,
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  alignment: Alignment.center,
+                  children: [...previousChildren, ?currentChild],
+                ),
+                transitionBuilder: (child, animation) =>
+                    FadeTransition(opacity: animation, child: child),
+                child: Text(
+                  _stepLabel(l),
+                  key: ValueKey(widget.stage),
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              width: _barWidth,
+              height: 3,
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _LoadingBarPainter(
+                    entry: _entryController,
+                    sweep: _ambientController,
+                    fill: _rippleController,
+                    repaint: _barListenable,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -273,17 +329,15 @@ class _SplashViewState extends State<SplashView> with TickerProviderStateMixin {
 
 class _SplashPainter extends CustomPainter {
   _SplashPainter({
-    required this.stage,
+    required this.entry,
     required this.spin,
     required this.ripple,
-    required this.pulse,
     required Listenable repaint,
   }) : super(repaint: repaint);
 
-  final int stage;
+  final Animation<double> entry;
   final Animation<double> spin;
   final Animation<double> ripple;
-  final Animation<double> pulse;
 
   static const double _radius = 72;
   static const Cubic _rippleCurve = Cubic(0, 0, 0.2, 1);
@@ -303,23 +357,31 @@ class _SplashPainter extends CustomPainter {
   final Paint _ripplePaint = Paint()
     ..style = PaintingStyle.stroke
     ..strokeWidth = 1.4;
-  final Paint _pulsePaint = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.2;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final entryValue = Curves.easeOutCubic.transform(
+      entry.value.clamp(0.0, 1.0),
+    );
+    if (entryValue <= 0) return;
+
     final center = size.center(Offset.zero);
     final rippleValue = ripple.value;
     final arcFade =
-        1 -
-        Curves.easeOutCubic.transform(
-          (rippleValue / 0.22).clamp(0.0, 1.0),
-        );
+        (1 -
+            Curves.easeOutCubic.transform(
+              (rippleValue / 0.22).clamp(0.0, 1.0),
+            )) *
+        entryValue;
 
-    _ringPaint.color = AppColors.primary.withValues(alpha: 0.10);
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.scale(0.96 + 0.04 * entryValue);
+    canvas.translate(-center.dx, -center.dy);
+
+    _ringPaint.color = AppColors.primary.withValues(alpha: 0.10 * entryValue);
     canvas.drawCircle(center, _radius, _ringPaint);
-    _ringPaint.color = AppColors.primary.withValues(alpha: 0.05);
+    _ringPaint.color = AppColors.primary.withValues(alpha: 0.05 * entryValue);
     canvas.drawCircle(center, _radius * 1.2, _ringPaint);
 
     if (arcFade > 0.01) {
@@ -356,33 +418,30 @@ class _SplashPainter extends CustomPainter {
       final e = _rippleCurve.transform(p);
       final fadeIn = (p / 0.06).clamp(0.0, 1.0);
       _ripplePaint.color = AppColors.primary.withValues(
-        alpha: 0.30 * (1 - e) * fadeIn,
+        alpha: 0.30 * (1 - e) * fadeIn * entryValue,
       );
       canvas.drawCircle(center, _radius * (1 + e * 0.78), _ripplePaint);
     }
 
-    if (pulse.isAnimating) {
-      final e = Curves.easeOutCubic.transform(pulse.value);
-      _pulsePaint.color = AppColors.primary.withValues(alpha: 0.40 * (1 - e));
-      canvas.drawCircle(center, _radius * (1 + e * 0.32), _pulsePaint);
-    }
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(_SplashPainter oldDelegate) =>
-      oldDelegate.stage != stage ||
+      oldDelegate.entry != entry ||
       oldDelegate.spin != spin ||
-      oldDelegate.ripple != ripple ||
-      oldDelegate.pulse != pulse;
+      oldDelegate.ripple != ripple;
 }
 
 class _LoadingBarPainter extends CustomPainter {
   _LoadingBarPainter({
+    required this.entry,
     required this.sweep,
     required this.fill,
     required Listenable repaint,
   }) : super(repaint: repaint);
 
+  final Animation<double> entry;
   final Animation<double> sweep;
   final Animation<double> fill;
 
@@ -391,9 +450,16 @@ class _LoadingBarPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final entryValue = Curves.easeOutCubic.transform(
+      entry.value.clamp(0.0, 1.0),
+    );
+    if (entryValue <= 0) return;
+
     final radius = Radius.circular(size.height / 2);
     final track = RRect.fromRectAndRadius(Offset.zero & size, radius);
-    _trackPaint.color = AppColors.surfaceContainer;
+    _trackPaint.color = AppColors.surfaceContainer.withValues(
+      alpha: entryValue,
+    );
     canvas.drawRRect(track, _trackPaint);
 
     final fillValue = fill.value;
@@ -411,14 +477,13 @@ class _LoadingBarPainter extends CustomPainter {
     )!;
     final left = lerpDouble(sweepLeft * (1 - fillValue), 0, fillValue)!;
     final barRect = Rect.fromLTWH(left, 0, segmentWidth, size.height);
-    _barPaint.color = AppColors.primary;
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(barRect, radius),
-      _barPaint,
-    );
+    _barPaint.color = AppColors.primary.withValues(alpha: entryValue);
+    canvas.drawRRect(RRect.fromRectAndRadius(barRect, radius), _barPaint);
   }
 
   @override
   bool shouldRepaint(_LoadingBarPainter oldDelegate) =>
-      oldDelegate.sweep != sweep || oldDelegate.fill != fill;
+      oldDelegate.entry != entry ||
+      oldDelegate.sweep != sweep ||
+      oldDelegate.fill != fill;
 }

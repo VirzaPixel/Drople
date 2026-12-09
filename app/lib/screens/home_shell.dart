@@ -38,14 +38,16 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   _BootstrapStep _bootstrapStep = _BootstrapStep.core;
   String? _error;
   bool _networkWarning = false;
+  bool _splashExiting = false;
   DateTime _splashStartedAt = DateTime.now();
+  Completer<void> _splashSettled = Completer<void>();
   Timer? _offerTicker;
   Timer? _backgroundDeadline;
   bool _offerDialogOpen = false;
   final Set<String> _handledOffers = <String>{};
   final List<PendingFileOffer> _offerQueue = <PendingFileOffer>[];
-  static const _minimumSplashDuration = Duration(milliseconds: 2200);
-  static const _rippleSettleDuration = Duration(milliseconds: 720);
+  static const _minimumSplashDuration = Duration(milliseconds: 1500);
+  static const _splashSettleTimeout = Duration(milliseconds: 1200);
   static const _backgroundSessionLimit = Duration(minutes: 5);
 
   static const _destinations = [
@@ -72,6 +74,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   Future<void> _bootstrap() async {
+    _splashSettled = Completer<void>();
     try {
       // Beri kesempatan satu frame ter-render sebelum init FFI sinkron berjalan.
       await Future<void>.delayed(const Duration(milliseconds: 16));
@@ -108,7 +111,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() => _bootstrapStep = _BootstrapStep.ready);
 
-      await Future<void>.delayed(_rippleSettleDuration);
+      // Tunggu ripple selesai + satu frame bersih sebelum crossfade.
+      await _waitForSplashSettle();
       if (!mounted) return;
       setState(() => _ready = true);
       _startOfferWatcher();
@@ -117,8 +121,29 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {
         _error = '$e';
-        _ready = true;
+        _splashExiting = true;
       });
+      // Jalur error juga harus settle dulu agar splash tidak memudar saat
+      // arc/bar masih berputar.
+      await _waitForSplashSettle();
+      if (!mounted) return;
+      setState(() => _ready = true);
+    }
+  }
+
+  void _handleSplashSettled() {
+    if (!_splashSettled.isCompleted) {
+      _splashSettled.complete();
+    }
+  }
+
+  Future<void> _waitForSplashSettle() async {
+    final completer = _splashSettled;
+    if (completer.isCompleted) return;
+    try {
+      await completer.future.timeout(_splashSettleTimeout);
+    } on TimeoutException {
+      // Jangan pernah menahan splash selamanya bila sinyal settle hilang.
     }
   }
 
@@ -312,7 +337,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       child = Scaffold(
         key: const ValueKey('splash'),
         backgroundColor: AppColors.background,
-        body: SafeArea(child: SplashView(stage: _bootstrapStep.index)),
+        body: SafeArea(
+          child: SplashView(
+            stage: _bootstrapStep.index,
+            exiting: _splashExiting,
+            onSettled: _handleSplashSettled,
+          ),
+        ),
       );
     } else if (_error != null) {
       final l = context.l10n;
@@ -328,6 +359,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               setState(() {
                 _error = null;
                 _ready = false;
+                _splashExiting = false;
                 _bootstrapStep = _BootstrapStep.core;
                 _splashStartedAt = DateTime.now();
               });
@@ -405,7 +437,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
 
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 340),
+      duration: const Duration(milliseconds: 320),
       switchInCurve: Curves.easeOutCubic,
       switchOutCurve: Curves.easeInCubic,
       child: child,

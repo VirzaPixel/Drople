@@ -660,22 +660,34 @@ pub extern "C" fn drople_adb_tunnel_start(
     peer_id: *const c_char,
     target_port: c_int,
     out_local_port: *mut c_int,
+    out_error: *mut *mut c_char,
 ) -> c_int {
     let peer_id = match cstr_to_string(peer_id) {
         Ok(v) => v,
         Err(e) => return e.code(),
     };
     let target_port = u16::try_from(target_port).unwrap_or(5555);
-    run(|| {
-        if out_local_port.is_null() {
-            return Err(DropleError::InvalidInput("null out pointer".into()));
+    if out_local_port.is_null() {
+        return DropleError::InvalidInput("null out pointer".into()).code();
+    }
+    match crate::net::start_adb_tunnel(&peer_id, target_port) {
+        Ok(local_port) => {
+            unsafe {
+                *out_local_port = local_port as c_int;
+            }
+            0
         }
-        let local_port = crate::net::start_adb_tunnel(&peer_id, target_port)?;
-        unsafe {
-            *out_local_port = local_port as c_int;
+        Err(e) => {
+            if !out_error.is_null() {
+                if let Ok(message) = CString::new(e.to_string()) {
+                    unsafe {
+                        *out_error = message.into_raw();
+                    }
+                }
+            }
+            e.code()
         }
-        Ok(())
-    })
+    }
 }
 
 #[unsafe(no_mangle)]
