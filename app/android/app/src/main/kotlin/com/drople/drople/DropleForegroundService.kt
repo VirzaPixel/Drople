@@ -9,8 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 
 /**
@@ -35,6 +38,9 @@ class DropleForegroundService : Service() {
         private const val CHANNEL_ID = "drople_p2p"
         private const val NOTIFICATION_ID = 7101
         private const val LOCK_TAG = "drople:background"
+        private const val PREFS_NAME = "drople_background"
+        private const val KEY_DEADLINE = "deadline_elapsed_ms"
+        private const val SESSION_TIMEOUT_MS = 5 * 60 * 1000L
 
         /** True selama service aktif; dibaca lewat MethodChannel `isRunning`. */
         @Volatile
@@ -45,6 +51,12 @@ class DropleForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val deadlineRunnable = Runnable { endSession() }
+    private val deadlinePrefs by lazy {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -57,9 +69,7 @@ class DropleForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            releaseLocks()
-            stopForeground(true)
-            stopSelf()
+            endSession()
             return START_NOT_STICKY
         }
 
@@ -75,25 +85,69 @@ class DropleForegroundService : Service() {
 
         // Idempoten: acquireLocks() tidak menambah referensi bila sudah dipegang.
         acquireLocks()
+        // ACTION_START memulai sesi baru; restart START_STICKY menghormati
+        // sisa deadline yang tersimpan agar tidak memperpanjang 5 menit.
+        scheduleDeadline(intent?.action == ACTION_START)
         return START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Jangan hentikan transfer saat kartu aplikasi dihapus dari recent apps.
-        // Pastikan notifikasi tetap tampil agar service tidak dianggap yatim.
+        // Deadline 5 menit tetap berlaku, jadi notifikasi tidak abadi.
         try {
             startForeground(NOTIFICATION_ID, buildNotification())
         } catch (t: Throwable) {
             android.util.Log.w("DropleFgs", "re-post notifikasi gagal", t)
         }
         acquireLocks()
+        scheduleDeadline(fresh = false)
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(deadlineRunnable)
         releaseLocks()
         isRunning = false
         super.onDestroy()
+    }
+
+    /**
+     * Menjadwalkan berhenti otomatis. Deadline disimpan dalam elapsedRealtime
+     * sehingga restart START_STICKY setelah proses dibunuh tetap menghormati
+     * sisa waktu sesi, bukan memulai ulang 5 menit.
+     */
+    private fun scheduleDeadline(fresh: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val stored = deadlinePrefs.getLong(KEY_DEADLINE, 0L)
+        val deadline = when {
+            fresh -> now + SESSION_TIMEOUT_MS
+            stored == 0L -> now + SESSION_TIMEOUT_MS
+            else -> stored
+        }
+        val remaining = deadline - now
+        if (remaining <= 0L) {
+            endSession()
+            return
+        }
+        deadlinePrefs.edit().putLong(KEY_DEADLINE, deadline).apply()
+        handler.removeCallbacks(deadlineRunnable)
+        handler.postDelayed(deadlineRunnable, remaining)
+    }
+
+    private fun endSession() {
+        handler.removeCallbacks(deadlineRunnable)
+        try {
+            deadlinePrefs.edit().remove(KEY_DEADLINE).apply()
+        } catch (t: Throwable) {
+            android.util.Log.w("DropleFgs", "hapus deadline gagal", t)
+        }
+        releaseLocks()
+        try {
+            stopForeground(true)
+        } catch (t: Throwable) {
+            android.util.Log.w("DropleFgs", "stopForeground gagal", t)
+        }
+        stopSelf()
     }
 
     private fun acquireLocks() {
@@ -212,8 +266,8 @@ class DropleForegroundService : Service() {
             )
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Drople transfer aktif")
-            .setContentText("Transfer file tetap berjalan di latar belakang")
+            .setContentTitle(getString(R.string.background_notification_title))
+            .setContentText(getString(R.string.background_notification_text))
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
             .setAutoCancel(false)

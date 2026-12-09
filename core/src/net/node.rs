@@ -48,6 +48,17 @@ const PAIRING_TIMEOUT: Duration = Duration::from_secs(30);
 const TRANSFER_RECONCILE_GRACE: Duration = Duration::from_secs(30);
 /// Jumlah maksimum percobaan ulang request yang gagal sebelum ditandai gagal.
 const MAX_TRANSFER_ATTEMPTS: u32 = 5;
+/// Tenggang sebelum peer yang sedang pairing/paired dihubungi ulang setelah
+/// koneksinya putus, agar putus sesaat tidak langsung mengubah status.
+const RECONNECT_GRACE: Duration = Duration::from_secs(2);
+/// Jeda dasar backoff saat menghubungi ulang peer.
+const REDIAL_BASE_DELAY: Duration = Duration::from_secs(2);
+/// Jeda maksimum backoff redial.
+const REDIAL_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Jumlah maksimum percobaan redial otomatis sebelum menunggu penemuan mDNS.
+const MAX_REDIAL_ATTEMPTS: u32 = 8;
+/// Umur maksimum penanda dial yang masih dianggap berjalan.
+const DIAL_INFLIGHT_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PeerEntry {
@@ -297,6 +308,11 @@ struct PendingTunnel {
     stream: tokio::net::TcpStream,
 }
 
+struct ReconnectState {
+    attempts: u32,
+    next_at: Instant,
+}
+
 #[derive(Default)]
 struct WireState {
     outbound: HashMap<String, OutboundTransfer>,
@@ -308,6 +324,8 @@ struct WireState {
     pairing_requests: HashMap<request_response::OutboundRequestId, PeerId>,
     pairing_inbound: HashMap<String, request_response::ResponseChannel<WireMessage>>,
     manually_disconnected: std::collections::HashSet<PeerId>,
+    dialing: HashMap<PeerId, Instant>,
+    reconnects: HashMap<PeerId, ReconnectState>,
     tunnels: HashMap<String, TunnelSession>,
     pending_tunnels: HashMap<request_response::OutboundRequestId, PendingTunnel>,
     tunnel_listener: Option<tokio::task::AbortHandle>,
@@ -590,7 +608,7 @@ async fn run(
 
     if let Some(conn) = &db_conn {
         if let Ok(peers) = db::list_known_peers(conn) {
-            if let Ok(mut state) = shared.lock() {
+            let removed = if let Ok(mut state) = shared.lock() {
                 for peer in peers {
                     let fallback = format!("Perangkat {}", pairing::short_code(&peer.id));
                     let entry = state
@@ -606,9 +624,11 @@ async fn run(
                             fingerprint: peer.fingerprint.clone(),
                             code: pairing::short_code(&peer.id),
                             platform: String::new(),
-                            // Hanya baris dengan nama yang pernah terverifikasi
-                            // sebagai perangkat Drople yang dianggap valid.
-                            verified: !peer.name.trim().is_empty(),
+                            // Baris dari sesi lama hanya menyimpan nama. Status
+                            // verified baru diberikan setelah peer terlihat
+                            // hidup lagi, agar identitas lama/berubah tidak
+                            // tampil sebagai perangkat aktif.
+                            verified: false,
                             paired: false,
                             connecting: false,
                         });
@@ -619,6 +639,12 @@ async fn run(
                         entry.fingerprint = peer.fingerprint;
                     }
                 }
+                dedupe_peers(&mut state.peers)
+            } else {
+                Vec::new()
+            };
+            for id in removed {
+                let _ = db::delete_peer(conn, &id);
             }
         }
     }
@@ -644,6 +670,7 @@ async fn run(
             _ = watchdog.tick() => {
                 file_watchdog(&mut swarm, &mut wire, &db_conn, &shared);
                 pairing_watchdog(&mut swarm, &mut wire, &shared);
+                reconnect_watchdog(&mut swarm, &mut wire, &shared, relay_addr.as_ref());
             }
             event = swarm.select_next_some() => {
                 handle_swarm_event(
@@ -661,13 +688,21 @@ async fn run(
                     Ok(NetworkCommand::DialPeer { peer_id, addrs }) => {
                         if let Ok(peer) = peer_id.parse::<PeerId>() {
                             wire.manually_disconnected.remove(&peer);
+                            dial_peer_tracked(
+                                &mut swarm,
+                                &mut wire,
+                                peer,
+                                &addrs,
+                                relay_addr.as_ref(),
+                                true,
+                            );
                         }
-                        dial_peer(&mut swarm, &peer_id, &addrs, relay_addr.as_ref());
                     }
                     Ok(NetworkCommand::DialAddr(addr)) => {
                         if let Ok(addr) = addr.parse::<Multiaddr>() {
                             if let Some(Protocol::P2p(peer_id)) = addr.iter().last() {
                                 wire.manually_disconnected.remove(&peer_id);
+                                wire.dialing.insert(peer_id, Instant::now());
                                 if let Ok(mut state) = shared.lock() {
                                     state.rejected_peers.remove(&peer_id.to_string());
                                 }
@@ -724,7 +759,14 @@ async fn run(
                                     send_pairing_request(&mut swarm, &mut wire, peer);
                                 } else {
                                     wire.pairing_outbound.insert(peer);
-                                    dial_peer(&mut swarm, &peer_id, &addrs, relay_addr.as_ref());
+                                    dial_peer_tracked(
+                                        &mut swarm,
+                                        &mut wire,
+                                        peer,
+                                        &addrs,
+                                        relay_addr.as_ref(),
+                                        false,
+                                    );
                                 }
                             }
                         }
@@ -734,6 +776,8 @@ async fn run(
                             wire.manually_disconnected.insert(peer);
                             wire.pairing_outbound.remove(&peer);
                             wire.pairing_started.remove(&peer);
+                            wire.dialing.remove(&peer);
+                            wire.reconnects.remove(&peer);
                             let _ = swarm.disconnect_peer_id(peer);
                             set_connected(&shared, &db_conn, &peer, false);
                             if let Ok(mut state) = shared.lock() {
@@ -1014,7 +1058,7 @@ fn build_swarm(keypair: Keypair, device_name: String) -> Result<Swarm<DropleBeha
             })
         })
         .map_err(net_err)?
-        .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(120)))
+        .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(300)))
         .build();
     Ok(swarm)
 }
@@ -1048,7 +1092,8 @@ fn upsert_peer(
     let id = peer_id.to_string();
     let name = name.map(str::trim).filter(|n| !n.is_empty());
     let addr_strings: Vec<String> = addrs.iter().map(|a| a.to_string()).collect();
-    let mut should_persist = false;
+    let mut persist: Option<(String, String)> = None;
+    let mut removed = Vec::new();
 
     if let Ok(mut state) = shared.lock() {
         let entry = state.peers.entry(id.clone()).or_insert_with(|| PeerEntry {
@@ -1071,7 +1116,15 @@ fn upsert_peer(
             entry.name = n.to_string();
         }
         if !addr_strings.is_empty() {
-            entry.addresses = addr_strings.clone();
+            for addr in addr_strings {
+                if !entry.addresses.contains(&addr) {
+                    entry.addresses.push(addr);
+                }
+            }
+            if entry.addresses.len() > 12 {
+                let drain = entry.addresses.len() - 12;
+                entry.addresses.drain(0..drain);
+            }
         }
         if let Some(c) = connected {
             entry.connected = c;
@@ -1086,21 +1139,189 @@ fn upsert_peer(
             entry.verified = v;
         }
         entry.last_seen = now_millis();
-        should_persist = entry.verified;
+        removed = dedupe_peers(&mut state.peers);
+        if let Some(entry) = state.peers.get(&id) {
+            if entry.verified {
+                persist = Some((entry.name.clone(), entry.fingerprint.clone()));
+            }
+        }
     }
 
-    if let Some(conn) = db_conn {
-        if !should_persist {
-            return;
-        }
-        let _ = db::upsert_peer(
-            conn,
-            &id,
-            name.unwrap_or(""),
-            &id,
-            fingerprint.unwrap_or(""),
-        );
+    let Some(conn) = db_conn else {
+        return;
+    };
+    for removed_id in removed {
+        let _ = db::delete_peer(conn, &removed_id);
     }
+    if let Some((persist_name, persist_fp)) = persist {
+        let _ = db::upsert_peer(conn, &id, &persist_name, &id, &persist_fp);
+    }
+}
+
+fn normalize_peer_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn names_related(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    a == b || a.contains(b) || b.contains(a)
+}
+
+fn platforms_compatible(a: &str, b: &str) -> bool {
+    a.trim().is_empty() || b.trim().is_empty() || a.eq_ignore_ascii_case(b)
+}
+
+fn peer_liveness_score(entry: &PeerEntry) -> i64 {
+    let mut score = entry.last_seen / 1000;
+    if entry.connected {
+        score += 100_000_000;
+    }
+    if entry.paired {
+        score += 10_000_000;
+    }
+    if entry.connecting {
+        score += 1_000_000;
+    }
+    if entry.verified {
+        score += 100_000;
+    }
+    if !entry.addresses.is_empty() {
+        score += 10_000;
+    }
+    score
+}
+
+fn merge_peer_entry(keeper: &mut PeerEntry, other: PeerEntry) {
+    let keeper_name = normalize_peer_name(&keeper.name);
+    let other_name = normalize_peer_name(&other.name);
+    let keeper_fallback = keeper.name.trim().starts_with("Perangkat ");
+    let other_fallback = other.name.trim().starts_with("Perangkat ");
+    if !other_name.is_empty()
+        && !other_fallback
+        && (keeper_name.is_empty()
+            || keeper_fallback
+            || (names_related(&other_name, &keeper_name)
+                && other.name.trim().len() > keeper.name.trim().len()))
+    {
+        keeper.name = other.name.clone();
+    }
+    if keeper.platform.trim().is_empty() {
+        keeper.platform = other.platform;
+    }
+    if keeper.fingerprint.trim().is_empty() {
+        keeper.fingerprint = other.fingerprint;
+    }
+    if keeper.code.trim().is_empty() {
+        keeper.code = other.code;
+    }
+    keeper.verified |= other.verified;
+    keeper.paired |= other.paired;
+    keeper.connecting |= other.connecting;
+    keeper.connected |= other.connected;
+    keeper.last_seen = keeper.last_seen.max(other.last_seen);
+    if keeper.latency_ms.is_none() {
+        keeper.latency_ms = other.latency_ms;
+    }
+    for addr in other.addresses {
+        if !keeper.addresses.contains(&addr) {
+            keeper.addresses.push(addr);
+        }
+    }
+}
+
+/// Menyatukan baris yang mewakili satu perangkat logis. Fingerprint identitas
+/// dipakai sebagai kunci utama; baris lama tanpa koneksi yang namanya sama/
+/// terkandung dengan identitas baru yang terverifikasi juga dilebur. Peer yang
+/// sedang terhubung/paired/connecting tidak pernah dihapus.
+pub(crate) fn dedupe_peers(peers: &mut BTreeMap<String, PeerEntry>) -> Vec<String> {
+    let mut removed = Vec::new();
+
+    let mut by_fingerprint: HashMap<String, Vec<String>> = HashMap::new();
+    for (id, entry) in peers.iter() {
+        let fingerprint = entry.fingerprint.trim();
+        if !fingerprint.is_empty() {
+            by_fingerprint
+                .entry(fingerprint.to_string())
+                .or_default()
+                .push(id.clone());
+        }
+    }
+    for ids in by_fingerprint.into_values() {
+        if ids.len() < 2 {
+            continue;
+        }
+        let keeper_id = ids
+            .iter()
+            .max_by_key(|id| peer_liveness_score(&peers[*id]))
+            .cloned()
+            .unwrap_or_default();
+        for id in ids {
+            if id == keeper_id {
+                continue;
+            }
+            let Some(loser) = peers.get(&id) else {
+                continue;
+            };
+            if loser.connected || loser.paired || loser.connecting {
+                continue;
+            }
+            let Some(loser) = peers.remove(&id) else {
+                continue;
+            };
+            if let Some(keeper) = peers.get_mut(&keeper_id) {
+                merge_peer_entry(keeper, loser);
+            }
+            removed.push(id);
+        }
+    }
+
+    let keepers: Vec<String> = peers
+        .iter()
+        .filter(|(_, entry)| {
+            entry.verified
+                && (entry.connected
+                    || entry.paired
+                    || entry.connecting
+                    || !entry.addresses.is_empty())
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for keeper_id in keepers {
+        let Some(keeper) = peers.get(&keeper_id).cloned() else {
+            continue;
+        };
+        let keeper_name = normalize_peer_name(&keeper.name);
+        let losers: Vec<String> = peers
+            .iter()
+            .filter(|(id, entry)| {
+                *id != &keeper_id
+                    && !entry.connected
+                    && !entry.paired
+                    && !entry.connecting
+                    && entry.fingerprint.trim() != keeper.fingerprint.trim()
+                    && platforms_compatible(&entry.platform, &keeper.platform)
+                    && names_related(&normalize_peer_name(&entry.name), &keeper_name)
+                    && (entry.addresses.is_empty() || entry.last_seen < keeper.last_seen)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for loser_id in losers {
+            let Some(loser) = peers.remove(&loser_id) else {
+                continue;
+            };
+            if let Some(keeper) = peers.get_mut(&keeper_id) {
+                merge_peer_entry(keeper, loser);
+            }
+            removed.push(loser_id);
+        }
+    }
+
+    removed
 }
 
 fn set_connected(
@@ -1144,9 +1365,24 @@ fn handle_swarm_event(
             }
         }
         SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+            wire.dialing.remove(&peer_id);
+            wire.reconnects.remove(&peer_id);
             set_connected(shared, db_conn, &peer_id, true);
             upsert_peer(shared, db_conn, &peer_id, None, &[], Some(true), None, None, None);
-            if wire.pairing_outbound.remove(&peer_id) {
+            let mut needs_pairing = wire.pairing_outbound.remove(&peer_id);
+            if !needs_pairing && wire.pairing_started.contains_key(&peer_id) {
+                needs_pairing = shared
+                    .lock()
+                    .map(|state| {
+                        state
+                            .peers
+                            .get(&peer_id.to_string())
+                            .map(|entry| entry.connecting && !entry.paired)
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+            }
+            if needs_pairing {
                 send_pairing_request(swarm, wire, peer_id);
             }
             resume_peer_transfers(swarm, wire, db_conn, &peer_id);
@@ -1158,32 +1394,72 @@ fn handle_swarm_event(
         } => {
             if num_established == 0 {
                 set_connected(shared, db_conn, &peer_id, false);
-                wire.pairing_started.remove(&peer_id);
+                wire.dialing.remove(&peer_id);
                 let id = peer_id.to_string();
                 wire.pairing_inbound.remove(&id);
                 if let Ok(mut state) = shared.lock() {
                     state.pending_approvals.remove(&id);
-                    if let Some(entry) = state.peers.get_mut(&id) {
-                        entry.connecting = false;
-                        entry.paired = false;
+                }
+                let manually_disconnected = wire.manually_disconnected.contains(&peer_id);
+                let wants_reconnect = !manually_disconnected
+                    && shared
+                        .lock()
+                        .map(|state| {
+                            state
+                                .peers
+                                .get(&id)
+                                .map(|entry| entry.paired || entry.connecting)
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                if wants_reconnect {
+                    // Jangan langsung mengubah status pairing/paired; beri
+                    // tenggang singkat lalu hubungi ulang dengan backoff.
+                    wire.reconnects.entry(peer_id).or_insert(ReconnectState {
+                        attempts: 0,
+                        next_at: Instant::now() + RECONNECT_GRACE,
+                    });
+                } else {
+                    wire.pairing_started.remove(&peer_id);
+                    wire.reconnects.remove(&peer_id);
+                    if let Ok(mut state) = shared.lock() {
+                        if let Some(entry) = state.peers.get_mut(&id) {
+                            entry.connecting = false;
+                            entry.paired = false;
+                        }
                     }
                 }
             }
         }
         SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
             if let Some(peer_id) = peer_id {
+                wire.dialing.remove(&peer_id);
                 if !swarm.is_connected(&peer_id) {
                     set_connected(shared, db_conn, &peer_id, false);
-                    wire.pairing_outbound.remove(&peer_id);
-                    if wire.pairing_started.remove(&peer_id).is_some() {
-                        let id = peer_id.to_string();
-                        if let Ok(mut state) = shared.lock() {
-                            if let Some(entry) = state.peers.get_mut(&id) {
-                                entry.connecting = false;
-                                entry.paired = false;
-                            }
-                            state.pairing_notifications.push((id, false));
-                        }
+                    let manually_disconnected = wire.manually_disconnected.contains(&peer_id);
+                    let wanted = !manually_disconnected
+                        && shared
+                            .lock()
+                            .map(|state| {
+                                state
+                                    .peers
+                                    .get(&peer_id.to_string())
+                                    .map(|entry| entry.paired || entry.connecting)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                    if wanted {
+                        let attempts = wire
+                            .reconnects
+                            .get(&peer_id)
+                            .map(|state| state.attempts)
+                            .unwrap_or(0);
+                        let delay = reconnect_delay(attempts);
+                        let entry = wire.reconnects.entry(peer_id).or_insert(ReconnectState {
+                            attempts,
+                            next_at: Instant::now() + delay,
+                        });
+                        entry.next_at = Instant::now() + delay;
                     }
                 }
             }
@@ -1216,12 +1492,20 @@ fn handle_swarm_event(
                     if !swarm.is_connected(&peer_id)
                         && !wire.manually_disconnected.contains(&peer_id)
                         && !rejected
+                        && !wire.dialing.contains_key(&peer_id)
                     {
                         let mut full = addr;
                         if !full.iter().any(|p| matches!(p, Protocol::P2p(_))) {
                             full.push(Protocol::P2p(peer_id));
                         }
-                        let _ = swarm.dial(full);
+                        dial_peer_tracked(
+                            swarm,
+                            wire,
+                            peer_id,
+                            &[full.to_string()],
+                            None,
+                            false,
+                        );
                     }
                 }
             }
@@ -1817,9 +2101,24 @@ fn pairing_watchdog(
         .map(|(peer, _)| *peer)
         .collect();
     for peer in expired {
+        let id = peer.to_string();
         wire.pairing_started.remove(&peer);
         wire.pairing_outbound.remove(&peer);
-        let id = peer.to_string();
+        let already_paired = shared
+            .lock()
+            .map(|state| {
+                state
+                    .peers
+                    .get(&id)
+                    .map(|entry| entry.paired)
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if already_paired {
+            continue;
+        }
+        wire.dialing.remove(&peer);
+        wire.reconnects.remove(&peer);
         if let Ok(mut state) = shared.lock() {
             if let Some(entry) = state.peers.get_mut(&id) {
                 entry.connecting = false;
@@ -1828,6 +2127,92 @@ fn pairing_watchdog(
             state.pairing_notifications.push((id, false));
         }
         let _ = swarm.disconnect_peer_id(peer);
+    }
+}
+
+fn reconnect_delay(attempts: u32) -> Duration {
+    let shift = attempts.min(5);
+    let millis = REDIAL_BASE_DELAY.as_millis() as u64 * (1u64 << shift);
+    Duration::from_millis(millis.min(REDIAL_MAX_DELAY.as_millis() as u64))
+}
+
+/// Menghubungi ulang peer paired/connecting setelah koneksinya putus. Backoff
+/// dibatasi agar tidak membanjiri jaringan, dan dihentikan bila pengguna
+/// memutuskan sendiri atau batas percobaan tercapai (mDNS tetap bisa memicu
+/// dial baru saat peer muncul kembali).
+fn reconnect_watchdog(
+    swarm: &mut Swarm<DropleBehaviour>,
+    wire: &mut WireState,
+    shared: &Arc<Mutex<SharedState>>,
+    relay_addr: Option<&Multiaddr>,
+) {
+    let now = Instant::now();
+    wire.dialing
+        .retain(|_, started| now.duration_since(*started) < DIAL_INFLIGHT_TTL);
+
+    let due: Vec<PeerId> = wire
+        .reconnects
+        .iter()
+        .filter(|(peer, state)| {
+            now >= state.next_at
+                && !swarm.is_connected(peer)
+                && !wire.manually_disconnected.contains(peer)
+        })
+        .map(|(peer, _)| *peer)
+        .collect();
+
+    for peer in due {
+        let id = peer.to_string();
+        let (wanted, addrs) = shared
+            .lock()
+            .map(|state| {
+                let entry = state.peers.get(&id);
+                (
+                    entry
+                        .map(|entry| entry.paired || entry.connecting)
+                        .unwrap_or(false),
+                    entry.map(|entry| entry.addresses.clone()).unwrap_or_default(),
+                )
+            })
+            .unwrap_or((false, Vec::new()));
+        if !wanted {
+            wire.reconnects.remove(&peer);
+            continue;
+        }
+
+        let attempts = wire
+            .reconnects
+            .get(&peer)
+            .map(|state| state.attempts)
+            .unwrap_or(0);
+        if attempts >= MAX_REDIAL_ATTEMPTS {
+            wire.reconnects.remove(&peer);
+            if !swarm.is_connected(&peer) {
+                if let Ok(mut state) = shared.lock() {
+                    if let Some(entry) = state.peers.get_mut(&id) {
+                        if !entry.connected {
+                            entry.connecting = false;
+                            entry.paired = false;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        let attempted = if swarm.is_connected(&peer) {
+            false
+        } else {
+            dial_peer_tracked(swarm, wire, peer, &addrs, relay_addr, false)
+        };
+        let stalled = !attempted && !wire.dialing.contains_key(&peer) && !swarm.is_connected(&peer);
+        let Some(state) = wire.reconnects.get_mut(&peer) else {
+            continue;
+        };
+        if attempted || stalled {
+            state.attempts += 1;
+        }
+        state.next_at = now + reconnect_delay(state.attempts);
     }
 }
 
@@ -2633,6 +3018,31 @@ fn hex_digest(digest: impl AsRef<[u8]>) -> String {
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn dial_peer_tracked(
+    swarm: &mut Swarm<DropleBehaviour>,
+    wire: &mut WireState,
+    peer: PeerId,
+    addrs: &[String],
+    relay_addr: Option<&Multiaddr>,
+    force: bool,
+) -> bool {
+    if swarm.is_connected(&peer) {
+        wire.dialing.remove(&peer);
+        return false;
+    }
+    if !force && wire.dialing.contains_key(&peer) {
+        return false;
+    }
+    let has_usable_addr = addrs.iter().any(|addr| addr.parse::<Multiaddr>().is_ok());
+    if !has_usable_addr && relay_addr.is_none() {
+        wire.dialing.remove(&peer);
+        return false;
+    }
+    wire.dialing.insert(peer, Instant::now());
+    dial_peer(swarm, &peer.to_string(), addrs, relay_addr);
+    true
+}
+
 fn dial_peer(
     swarm: &mut Swarm<DropleBehaviour>,
     peer_id: &str,
@@ -2904,5 +3314,102 @@ mod tests {
         node_a.stop_adb_tunnel();
         node_b.stop();
         node_a.stop();
+    }
+
+    fn test_peer(id: &str, name: &str) -> PeerEntry {
+        PeerEntry {
+            id: id.to_string(),
+            name: name.to_string(),
+            code: pairing::short_code(id),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dedupe_merges_entries_with_same_fingerprint() {
+        let mut peers = BTreeMap::new();
+        let mut old = test_peer("peer-a", "Lama");
+        old.fingerprint = "ABCD-EF01".into();
+        old.addresses = vec!["/ip4/10.0.0.2/tcp/1".into()];
+        old.last_seen = 10;
+        let mut new = test_peer("peer-b", "Budi · Samsung Galaxy A52");
+        new.fingerprint = "ABCD-EF01".into();
+        new.addresses = vec!["/ip4/10.0.0.2/tcp/2".into()];
+        new.connected = true;
+        new.verified = true;
+        new.last_seen = 20;
+        peers.insert(old.id.clone(), old);
+        peers.insert(new.id.clone(), new);
+
+        let removed = dedupe_peers(&mut peers);
+
+        assert_eq!(peers.len(), 1);
+        assert_eq!(removed, vec!["peer-a".to_string()]);
+        let kept = peers.get("peer-b").expect("keeper");
+        assert!(kept.connected);
+        assert!(kept.verified);
+        assert_eq!(kept.addresses.len(), 2);
+    }
+
+    #[test]
+    fn dedupe_merges_stale_identity_with_related_name() {
+        let now = now_millis();
+        let mut peers = BTreeMap::new();
+        let mut stale = test_peer("old-identity", "Budi · Samsung Galaxy A52");
+        stale.fingerprint = "OLD1-OLD2".into();
+        stale.platform = "android".into();
+        stale.verified = false;
+        stale.last_seen = now - 60_000;
+
+        let mut live = test_peer("new-identity", "Samsung Galaxy A52");
+        live.fingerprint = "NEW1-NEW2".into();
+        live.platform = "android".into();
+        live.verified = true;
+        live.addresses = vec!["/ip4/10.0.0.2/tcp/3".into()];
+        live.last_seen = now;
+
+        peers.insert(stale.id.clone(), stale);
+        peers.insert(live.id.clone(), live);
+
+        let removed = dedupe_peers(&mut peers);
+
+        assert_eq!(peers.len(), 1);
+        assert_eq!(removed, vec!["old-identity".to_string()]);
+        let kept = peers.get("new-identity").expect("keeper");
+        assert_eq!(kept.name, "Budi · Samsung Galaxy A52");
+        assert!(kept.verified);
+        assert!(kept.addresses.contains(&"/ip4/10.0.0.2/tcp/3".to_string()));
+    }
+
+    #[test]
+    fn dedupe_does_not_remove_connected_or_unrelated_peers() {
+        let mut peers = BTreeMap::new();
+        let mut a = test_peer("peer-a", "Samsung Galaxy A52");
+        a.fingerprint = "SAME".into();
+        a.connected = true;
+        a.verified = true;
+        let mut b = test_peer("peer-b", "Samsung Galaxy A52");
+        b.fingerprint = "SAME".into();
+        b.connected = true;
+        b.verified = true;
+        let mut other = test_peer("peer-c", "Pixel 7");
+        other.fingerprint = "OTHER".into();
+        other.verified = true;
+        other.addresses = vec!["/ip4/10.0.0.3/tcp/1".into()];
+        peers.insert(a.id.clone(), a);
+        peers.insert(b.id.clone(), b);
+        peers.insert(other.id.clone(), other);
+
+        let removed = dedupe_peers(&mut peers);
+
+        assert!(removed.is_empty());
+        assert_eq!(peers.len(), 3);
+    }
+
+    #[test]
+    fn reconnect_delay_is_bounded() {
+        assert_eq!(reconnect_delay(0), REDIAL_BASE_DELAY);
+        assert_eq!(reconnect_delay(1), Duration::from_secs(4));
+        assert_eq!(reconnect_delay(99), REDIAL_MAX_DELAY);
     }
 }

@@ -39,7 +39,6 @@ class DropleNetwork {
       throw StateError('drople_network_start gagal (kode $rc)');
     }
     _started = true;
-    await DropleBackgroundService.start();
   }
 
   /// Memperbarui nama yang terlihat perangkat lain. Jaringan di-restart

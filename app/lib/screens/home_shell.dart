@@ -40,11 +40,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool _networkWarning = false;
   DateTime _splashStartedAt = DateTime.now();
   Timer? _offerTicker;
+  Timer? _backgroundDeadline;
   bool _offerDialogOpen = false;
   final Set<String> _handledOffers = <String>{};
   final List<PendingFileOffer> _offerQueue = <PendingFileOffer>[];
   static const _minimumSplashDuration = Duration(milliseconds: 2200);
   static const _rippleSettleDuration = Duration(milliseconds: 720);
+  static const _backgroundSessionLimit = Duration(minutes: 5);
 
   static const _destinations = [
     _Destination('nav.devices', Icons.radar_outlined, Icons.radar_rounded),
@@ -414,29 +416,81 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _offerTicker?.cancel();
+    _backgroundDeadline?.cancel();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      unawaited(_keepTransferAlive());
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        unawaited(_handleBackgrounded());
+      case AppLifecycleState.resumed:
+        unawaited(_handleResumed());
+      case AppLifecycleState.inactive:
+        break;
     }
   }
 
-  Future<void> _keepTransferAlive() async {
+  bool _hasActiveTransfer() {
     try {
-      final transferActive = _files.listTransfers().any(
-        (transfer) => transfer.isActive,
-      );
-      if (!transferActive) return;
-      final started = await DropleBackgroundService.start();
-      if (!started) {
-        debugPrint('DropleBackgroundService.start gagal saat app dijeda');
+      return _files.listTransfers().any((transfer) => transfer.isActive);
+    } catch (e, st) {
+      debugPrint('HomeShell._hasActiveTransfer gagal: $e\n$st');
+      return false;
+    }
+  }
+
+  Future<void> _handleBackgrounded() async {
+    if (!_hasActiveTransfer()) {
+      _cancelBackgroundDeadline();
+      await DropleBackgroundService.stop();
+      return;
+    }
+    final started = await DropleBackgroundService.start();
+    if (!started) {
+      debugPrint('DropleBackgroundService.start gagal saat app dijeda');
+      return;
+    }
+    _scheduleBackgroundDeadline();
+  }
+
+  Future<void> _handleResumed() async {
+    _cancelBackgroundDeadline();
+    if (!_hasActiveTransfer()) {
+      await DropleBackgroundService.stop();
+    }
+  }
+
+  void _scheduleBackgroundDeadline() {
+    _backgroundDeadline ??= Timer(
+      _backgroundSessionLimit,
+      () => unawaited(_expireBackgroundSession()),
+    );
+  }
+
+  void _cancelBackgroundDeadline() {
+    _backgroundDeadline?.cancel();
+    _backgroundDeadline = null;
+  }
+
+  Future<void> _expireBackgroundSession() async {
+    _backgroundDeadline = null;
+    try {
+      for (final peer in _network.listPeers()) {
+        if (!peer.connected) continue;
+        try {
+          _network.disconnectPeer(peer.id);
+        } catch (e, st) {
+          debugPrint('HomeShell.disconnectPeer gagal: $e\n$st');
+        }
       }
     } catch (e, st) {
-      debugPrint('HomeShell._keepTransferAlive gagal: $e\n$st');
+      debugPrint('HomeShell._expireBackgroundSession gagal: $e\n$st');
     }
+    await DropleBackgroundService.stop();
   }
 
   Widget _warningBanner(BuildContext context) {

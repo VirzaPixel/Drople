@@ -24,6 +24,7 @@ class NotesScreen extends StatefulWidget {
 }
 
 class _NotesScreenState extends State<NotesScreen> {
+  static const double _cardExtent = 184;
   final _search = TextEditingController();
   List<NoteSummary> _notes = const [];
   Map<String, ({String text, NoteCanvasData canvas})> _parsedNotes = {};
@@ -254,7 +255,10 @@ class _NotesScreenState extends State<NotesScreen> {
                                 const SizedBox(height: 12),
                             itemBuilder: (_, i) => StaggeredEntry(
                               index: i,
-                              child: _noteCard(theme, visible[i]),
+                              child: SizedBox(
+                                height: _cardExtent,
+                                child: _noteCard(theme, visible[i]),
+                              ),
                             ),
                           );
                         }
@@ -264,7 +268,7 @@ class _NotesScreenState extends State<NotesScreen> {
                                 crossAxisCount: columns,
                                 mainAxisSpacing: 14,
                                 crossAxisSpacing: 14,
-                                mainAxisExtent: 184,
+                                mainAxisExtent: _cardExtent,
                               ),
                           delegate: SliverChildBuilderDelegate(
                             (_, i) => StaggeredEntry(

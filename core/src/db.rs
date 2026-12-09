@@ -403,6 +403,11 @@ pub fn upsert_peer(
     Ok(())
 }
 
+pub fn delete_peer(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM peers WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 pub fn get_peer_fingerprint(conn: &Connection, id: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row(
@@ -858,5 +863,19 @@ mod tests {
 
         set_user_name(&conn, "   ").unwrap();
         assert_eq!(get_user_name(&conn).unwrap(), None);
+    }
+
+    #[test]
+    fn delete_peer_removes_stale_row() {
+        let conn = conn();
+        upsert_peer(&conn, "peer-a", "Budi", "peer-a", "AAAA").unwrap();
+        upsert_peer(&conn, "peer-b", "Samsung", "peer-b", "BBBB").unwrap();
+        assert_eq!(list_known_peers(&conn).unwrap().len(), 2);
+
+        delete_peer(&conn, "peer-b").unwrap();
+
+        let peers = list_known_peers(&conn).unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].id, "peer-a");
     }
 }

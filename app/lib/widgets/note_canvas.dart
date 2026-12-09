@@ -288,6 +288,14 @@ class _NoteCanvasState extends State<NoteCanvas> {
     setState(() => _tool = tool);
   }
 
+  Offset _toBoard(Offset viewportPosition) {
+    final scene = _transformController.toScene(viewportPosition);
+    return Offset(
+      scene.dx.clamp(0.0, _boardSize.width),
+      scene.dy.clamp(0.0, _boardSize.height),
+    );
+  }
+
   void _onPointerDown(PointerDownEvent event) {
     _pointers.add(event.pointer);
     if (_tool == _CanvasTool.pan) return;
@@ -298,17 +306,18 @@ class _NoteCanvasState extends State<NoteCanvas> {
     }
     if (_drawingPointer != null) return;
     _drawingPointer = event.pointer;
+    final position = _toBoard(event.localPosition);
 
     if (_tool == _CanvasTool.eraser) {
       _eraseSnapshot = _cloneStrokes(widget.data.strokes);
-      _lastErasePos = event.localPosition;
-      _eraseNear(event.localPosition);
+      _lastErasePos = position;
+      _eraseNear(position);
       return;
     }
 
     setState(() {
       _activeStroke = CanvasStroke(
-        points: [event.localPosition],
+        points: [position],
         colorValue: _selectedColor.toARGB32(),
         strokeWidth: _selectedWidth,
       );
@@ -318,15 +327,16 @@ class _NoteCanvasState extends State<NoteCanvas> {
   void _onPointerMove(PointerMoveEvent event) {
     if (event.pointer != _drawingPointer) return;
     if (_pointers.length > 1) return;
+    final position = _toBoard(event.localPosition);
 
     if (_tool == _CanvasTool.eraser) {
-      final last = _lastErasePos ?? event.localPosition;
-      _eraseAlong(last, event.localPosition);
-      _lastErasePos = event.localPosition;
+      final last = _lastErasePos ?? position;
+      _eraseAlong(last, position);
+      _lastErasePos = position;
       return;
     }
     if (_tool != _CanvasTool.pen) return;
-    _appendPoint(event.localPosition);
+    _appendPoint(position);
   }
 
   void _onPointerEnd(PointerEvent event, {required bool cancel}) {
@@ -671,28 +681,26 @@ class _NoteCanvasState extends State<NoteCanvas> {
               ),
             ),
             Positioned.fill(
-              child: InteractiveViewer(
-                transformationController: _transformController,
-                constrained: false,
-                boundaryMargin: const EdgeInsets.all(240),
-                minScale: 0.35,
-                maxScale: 4.0,
-                panEnabled: _tool == _CanvasTool.pan,
-                scaleEnabled: true,
-                child: SizedBox.fromSize(
-                  size: _boardSize,
-                  child: MouseRegion(
-                    cursor: _tool == _CanvasTool.pan
-                        ? SystemMouseCursors.grab
-                        : SystemMouseCursors.precise,
-                    child: Listener(
-                      behavior: HitTestBehavior.opaque,
-                      onPointerDown: _onPointerDown,
-                      onPointerMove: _onPointerMove,
-                      onPointerUp: (event) =>
-                          _onPointerEnd(event, cancel: false),
-                      onPointerCancel: (event) =>
-                          _onPointerEnd(event, cancel: true),
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: _onPointerDown,
+                onPointerMove: _onPointerMove,
+                onPointerUp: (event) => _onPointerEnd(event, cancel: false),
+                onPointerCancel: (event) => _onPointerEnd(event, cancel: true),
+                child: MouseRegion(
+                  cursor: _tool == _CanvasTool.pan
+                      ? SystemMouseCursors.grab
+                      : SystemMouseCursors.precise,
+                  child: InteractiveViewer(
+                    transformationController: _transformController,
+                    constrained: false,
+                    boundaryMargin: const EdgeInsets.all(240),
+                    minScale: 0.35,
+                    maxScale: 4.0,
+                    panEnabled: _tool == _CanvasTool.pan,
+                    scaleEnabled: true,
+                    child: SizedBox.fromSize(
+                      size: _boardSize,
                       child: CustomPaint(
                         painter: _NoteCanvasPainter(
                           strokes: widget.data.strokes,

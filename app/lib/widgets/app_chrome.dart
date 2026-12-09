@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -5,7 +6,9 @@ import 'package:flutter/material.dart';
 import '../l10n/app_language.dart';
 import '../l10n/l10n.dart';
 import '../screens/about_screen.dart';
+import '../screens/diagnostics_screen.dart';
 import '../screens/profile_screen.dart';
+import '../services/drople_network.dart';
 import '../theme/app_theme.dart';
 
 const double kHeaderHeight = 64;
@@ -27,6 +30,14 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
     Navigator.of(
       context,
     ).push(MaterialPageRoute(builder: (_) => const AboutScreen()));
+  }
+
+  void _openWirelessDebug(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => DiagnosticsScreen(network: DropleNetwork.shared),
+      ),
+    );
   }
 
   void _toggleLanguage() {
@@ -71,13 +82,17 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
                     ),
                   ),
                   const SizedBox(width: 9),
-                  Text(
-                    'Drople',
-                    style: inter(
-                      16,
-                      weight: FontWeight.w700,
-                      color: AppColors.onSurface,
-                      letterSpacing: 0.4,
+                  Flexible(
+                    child: Text(
+                      'Drople',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: inter(
+                        16,
+                        weight: FontWeight.w700,
+                        color: AppColors.onSurface,
+                        letterSpacing: 0.4,
+                      ),
                     ),
                   ),
                 ],
@@ -87,6 +102,15 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
         ),
       ),
       actions: [
+        if (Platform.isAndroid) ...[
+          _HeaderButton(
+            tooltip: l.t('nav.wirelessDebug'),
+            icon: Icons.wifi_tethering_rounded,
+            onTap: () => _openWirelessDebug(context),
+            size: 32,
+          ),
+          const SizedBox(width: 8),
+        ],
         _HeaderButton(
           tooltip: l.t('app.language'),
           onTap: _toggleLanguage,
