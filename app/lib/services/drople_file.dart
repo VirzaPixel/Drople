@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:open_filex/open_filex.dart';
 
@@ -75,7 +76,14 @@ class DropleFile {
 
   Future<bool> approveOffer(String transferId) async {
     try {
-      return _bindings.fileApproveOffer(transferId) == 0;
+      // Menunggu balasan core bisa memblokir hingga 5 detik; jangan jalankan
+      // di isolate UI.
+      final rc = _injected == null
+          ? await Isolate.run(
+              () => DropleBindings.instance.fileApproveOffer(transferId),
+            )
+          : _bindings.fileApproveOffer(transferId);
+      return rc == 0;
     } catch (_) {
       return false;
     }
@@ -83,7 +91,12 @@ class DropleFile {
 
   Future<bool> rejectOffer(String transferId) async {
     try {
-      return _bindings.fileRejectOffer(transferId) == 0;
+      final rc = _injected == null
+          ? await Isolate.run(
+              () => DropleBindings.instance.fileRejectOffer(transferId),
+            )
+          : _bindings.fileRejectOffer(transferId);
+      return rc == 0;
     } catch (_) {
       return false;
     }

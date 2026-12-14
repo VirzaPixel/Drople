@@ -176,8 +176,18 @@ class PersonalChat {
     final now = DateTime.now().millisecondsSinceEpoch;
     final messages = await _readAllMessages();
     final updated = messages
+        .map((message) => message.id == id
+            ? message.copyWith(deletedAt: now, pinned: false)
+            : message)
+        .toList();
+    await _writeAllMessages(updated);
+  }
+
+  static Future<void> setMessagePinned(String id, bool pinned) async {
+    final messages = await _readAllMessages();
+    final updated = messages
         .map((message) =>
-            message.id == id ? message.copyWith(deletedAt: now) : message)
+            message.id == id ? message.copyWith(pinned: pinned) : message)
         .toList();
     await _writeAllMessages(updated);
   }
@@ -238,6 +248,7 @@ class PersonalChatMessage {
     required this.createdAt,
     this.attachmentName,
     this.deletedAt,
+    this.pinned = false,
   });
 
   final String id;
@@ -245,16 +256,19 @@ class PersonalChatMessage {
   final int createdAt;
   final String? attachmentName;
   final int? deletedAt;
+  final bool pinned;
 
   PersonalChatMessage copyWith({
     int? deletedAt,
     bool clearDeletedAt = false,
+    bool? pinned,
   }) => PersonalChatMessage(
     id: id,
     text: text,
     createdAt: createdAt,
     attachmentName: attachmentName,
     deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
+    pinned: pinned ?? this.pinned,
   );
 
   factory PersonalChatMessage.fromJson(Map<String, dynamic> json) =>
@@ -264,6 +278,7 @@ class PersonalChatMessage {
         createdAt: (json['created_at'] as num).toInt(),
         attachmentName: json['attachment_name'] as String?,
         deletedAt: (json['deleted_at'] as num?)?.toInt(),
+        pinned: json['pinned'] as bool? ?? false,
       );
 
   Map<String, dynamic> toJson() => {
@@ -272,5 +287,6 @@ class PersonalChatMessage {
     'created_at': createdAt,
     if (attachmentName != null) 'attachment_name': attachmentName,
     if (deletedAt != null) 'deleted_at': deletedAt,
+    if (pinned) 'pinned': true,
   };
 }

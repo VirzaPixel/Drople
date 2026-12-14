@@ -65,6 +65,14 @@ const ADB_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const ADB_TARGET_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Tenggang agar pemberitahuan putus manual terkirim sebelum transport ditutup.
 const DISCONNECT_NOTICE_GRACE: Duration = Duration::from_millis(700);
+/// Interval ping libp2p untuk mendeteksi koneksi half-open/dead lebih cepat.
+const PEER_PING_INTERVAL: Duration = Duration::from_secs(8);
+/// Batas tunggu balasan ping sebelum percobaan dianggap gagal.
+const PEER_PING_TIMEOUT: Duration = Duration::from_secs(8);
+/// Idle timeout transport sebagai jaring pengaman sekunder (ping adalah deteksi
+/// utama). Nilai ini tidak boleh terlalu pendek agar koneksi sehat yang sedang
+/// idle tidak terus-menerus diputus lalu disambung ulang.
+const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PeerEntry {
@@ -424,6 +432,9 @@ impl NodeHandle {
     }
 
     pub fn send_file(&self, peer_id: &str, transfer_id: &str, file_path: &str) -> Result<()> {
+        if !self.peer_connected(peer_id) {
+            return Err(DropleError::NotConnected);
+        }
         self.cmd_tx
             .send_blocking(NetworkCommand::SendFile {
                 peer_id: peer_id.to_string(),
@@ -431,6 +442,19 @@ impl NodeHandle {
                 file_path: file_path.to_string(),
             })
             .map_err(|_| DropleError::NotConnected)
+    }
+
+    fn peer_connected(&self, peer_id: &str) -> bool {
+        self.shared
+            .lock()
+            .map(|state| {
+                state
+                    .peers
+                    .get(peer_id)
+                    .map(|entry| entry.connected)
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false)
     }
 
     pub fn approve_peer(&self, peer_id: &str) {
@@ -764,6 +788,7 @@ async fn run(
                             &mut swarm,
                             &mut wire,
                             &db_conn,
+                            &shared,
                             &peer_id,
                             &transfer_id,
                             &file_path,
@@ -969,18 +994,18 @@ async fn run(
                             )));
                             continue;
                         }
-                        let effective_target = if target_port == 0 { 5555 } else { target_port };
+                        // 0 = minta target memakai port configured/auto-detect-nya.
                         let request_id = swarm.behaviour_mut().wire.send_request(
                             &peer,
                             WireMessage::AdbProbe {
-                                port: effective_target,
+                                port: target_port,
                             },
                         );
                         wire.adb_probes.insert(
                             request_id,
                             PendingAdbProbe {
                                 peer,
-                                target_port: effective_target,
+                                target_port,
                                 reply,
                                 started: Instant::now(),
                             },
@@ -1153,7 +1178,11 @@ fn build_swarm(keypair: Keypair, device_name: String) -> Result<Swarm<DropleBeha
                         format!("Drople|{}|{device_name}", std::env::consts::OS),
                     ),
                 ),
-                ping: ping::Behaviour::default(),
+                ping: ping::Behaviour::new(
+                    ping::Config::new()
+                        .with_interval(PEER_PING_INTERVAL)
+                        .with_timeout(PEER_PING_TIMEOUT),
+                ),
                 wire: request_response::Behaviour::with_codec(
                     codec,
                     [(StreamProtocol::new(WIRE_PROTOCOL), ProtocolSupport::Full)],
@@ -1162,7 +1191,7 @@ fn build_swarm(keypair: Keypair, device_name: String) -> Result<Swarm<DropleBeha
             })
         })
         .map_err(net_err)?
-        .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(300)))
+        .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(IDLE_CONNECTION_TIMEOUT))
         .build();
     Ok(swarm)
 }
@@ -1677,15 +1706,22 @@ fn handle_swarm_event(
                 }
             }
         }
-        SwarmEvent::Behaviour(DropleBehaviourEvent::Ping(event)) => {
-            if let Ok(rtt) = event.result {
+        SwarmEvent::Behaviour(DropleBehaviourEvent::Ping(event)) => match event.result {
+            Ok(rtt) => {
                 if let Ok(mut state) = shared.lock() {
                     if let Some(entry) = state.peers.get_mut(&event.peer.to_string()) {
                         entry.latency_ms = Some(ns_to_ms(rtt.as_nanos() as u64));
                     }
                 }
             }
-        }
+            Err(_) => {
+                // Ping handler libp2p baru melaporkan kegagalan setelah dua
+                // percobaan beruntun gagal (±2 × (interval + timeout)), jadi
+                // menutup koneksi ini langsung sudah cukup cepat tanpa
+                // memutus koneksi lain milik peer yang sama.
+                let _ = swarm.close_connection(event.connection);
+            }
+        },
         SwarmEvent::Behaviour(DropleBehaviourEvent::Relay(event)) => {
             if let relay::client::Event::ReservationReqAccepted { relay_peer_id, .. } = event {
                 let circuit: Multiaddr = format!("/p2p/{relay_peer_id}/p2p-circuit")
@@ -1718,6 +1754,7 @@ fn start_outbound_file(
     swarm: &mut Swarm<DropleBehaviour>,
     wire: &mut WireState,
     db_conn: &Option<Connection>,
+    shared: &Arc<Mutex<SharedState>>,
     peer_id: &str,
     transfer_id: &str,
     file_path: &str,
@@ -1726,6 +1763,13 @@ fn start_outbound_file(
         mark_transfer_failed(db_conn, transfer_id);
         return;
     };
+    // Jangan biarkan transfer menggantung menunggu peer yang transportnya sudah
+    // putus. Transfer baru harus gagal cepat; resume transfer lama ditangani
+    // file_watchdog/resume_peer_transfers saat koneksi kembali.
+    if !peer_is_connected(shared, &peer) {
+        mark_transfer_failed(db_conn, transfer_id);
+        return;
+    }
     let path = Path::new(file_path);
     let chunks = match chunking::read_file_chunks(path, transfer_id) {
         Ok(chunks) => chunks,
@@ -2534,9 +2578,17 @@ fn handle_wire_event(
             } => handle_wire_response(request_id, response, shared, db_conn, swarm, wire, cmd_tx),
         },
         request_response::Event::OutboundFailure {
-            request_id, error, ..
+            peer,
+            request_id,
+            error,
+            ..
         } => {
             let _ = error;
+            // Sebagian kegagalan protokol terjadi tepat saat transport putus dan
+            // belum tentu memicu ConnectionClosed lebih dulu.
+            if !swarm.is_connected(&peer) {
+                set_connected(shared, db_conn, &peer, false);
+            }
             if let Some(pending) = wire.pending_disconnects.remove(&request_id) {
                 let _ = swarm.disconnect_peer_id(pending.peer);
                 return;
@@ -3489,6 +3541,80 @@ mod tests {
     }
 
     #[test]
+    fn send_file_to_unconnected_peer_fails_fast() {
+        let node =
+            spawn(Keypair::generate_ed25519(), None, "Test Device".into()).expect("spawn");
+        node.wait_listen_addr(Duration::from_secs(5));
+        let unknown_peer = Keypair::generate_ed25519().public().to_peer_id();
+
+        let started = std::time::Instant::now();
+        let result = node.send_file(
+            &unknown_peer.to_string(),
+            "transfer-tidak-terhubung",
+            "/tmp/tidak-ada",
+        );
+        let elapsed = started.elapsed();
+        node.stop();
+
+        assert!(
+            matches!(result, Err(DropleError::NotConnected)),
+            "pengiriman ke peer yang tidak terhubung harus langsung gagal"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "kegagalan harus cepat, bukan menunggu timeout"
+        );
+    }
+
+    #[test]
+    fn disconnect_marks_peer_not_connected() {
+        let node_a =
+            spawn(Keypair::generate_ed25519(), None, "Test Device".into()).expect("spawn A");
+        node_a.wait_listen_addr(Duration::from_secs(5));
+        let addr = tcp_loopback_addr(&node_a).expect("A punya listen addr");
+        let node_b =
+            spawn(Keypair::generate_ed25519(), None, "Test Device".into()).expect("spawn B");
+        node_b.wait_listen_addr(Duration::from_secs(5));
+        let peer_a = node_a.local_peer_id().to_string();
+        node_b.dial_peer(&peer_a, &[addr]);
+
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            if node_b
+                .snapshot()
+                .peers
+                .get(&peer_a)
+                .map(|p| p.connected)
+                .unwrap_or(false)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        node_b.disconnect_peer(&peer_a);
+        let mut disconnected = false;
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
+            if !node_b
+                .snapshot()
+                .peers
+                .get(&peer_a)
+                .map(|p| p.connected)
+                .unwrap_or(false)
+            {
+                disconnected = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        node_b.stop();
+        node_a.stop();
+        assert!(disconnected, "peer harus berubah menjadi tidak terhubung");
+    }
+
+    #[test]
     fn approve_unknown_file_offer_errors() {
         let node = spawn(Keypair::generate_ed25519(), None, "Test Device".into()).expect("spawn");
         node.wait_listen_addr(Duration::from_secs(5));
@@ -3686,9 +3812,15 @@ mod tests {
         );
 
         node_b.set_adb_target(true, echo_port).expect("set target");
+        // target_port 0 = auto: host harus memakai port configured di target.
         let local_port = node_a
-            .start_adb_tunnel(&peer_b, echo_port)
-            .expect("start tunnel");
+            .start_adb_tunnel(&peer_b, 0)
+            .expect("start tunnel auto port");
+        assert_eq!(
+            node_a.adb_tunnel_status().remote_port,
+            echo_port,
+            "port hasil negosiasi harus port configured target"
+        );
 
         let mut client =
             std::net::TcpStream::connect(("127.0.0.1", local_port)).expect("connect tunnel");

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../models/note.dart';
 import '../services/drople_core.dart';
+import '../services/note_export.dart';
 import '../theme/app_theme.dart';
 import '../widgets/markdown_editor.dart';
 import '../widgets/note_canvas.dart';
@@ -36,6 +37,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   bool _dirty = false;
   bool _saved = false;
   bool _deleted = false;
+  bool _exporting = false;
   String? _noteId;
 
   @override
@@ -149,6 +151,51 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     }
     if (!mounted) return;
     Navigator.of(context).pop();
+  }
+
+  Future<void> _exportTxt() async {
+    final l = context.l10n;
+    final title = _title.text.trim().isEmpty
+        ? l.t('notes.untitled')
+        : _title.text.trim();
+    setState(() => _exporting = true);
+    try {
+      final result = await exportNoteAsTxt(
+        title: title,
+        rawContent: _content.text,
+        dialogTitle: l.t('notes.exportTxt'),
+      );
+      if (!mounted) return;
+      switch (result.outcome) {
+        case NoteExportOutcome.empty:
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(content: Text(l.t('notes.exportTxtEmpty'))),
+            );
+        case NoteExportOutcome.cancelled:
+          break;
+        case NoteExportOutcome.saved:
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  l.t('notes.exportTxtSaved', {
+                    'name': result.fileName ?? title,
+                  }),
+                ),
+              ),
+            );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(l.t('notes.exportTxtFailed'))));
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   void _setContent(String newText, int start, int end) {
@@ -340,6 +387,32 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                 _favorite ? Icons.star_rounded : Icons.star_border_rounded,
                 color: _favorite ? AppColors.amber : null,
               ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: l.t('notes.exportTxt'),
+              enabled: !_exporting,
+              icon: _exporting
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.more_vert_rounded),
+              onSelected: (value) {
+                if (value == 'exportTxt') _exportTxt();
+              },
+              itemBuilder: (ctx) => [
+                PopupMenuItem(
+                  value: 'exportTxt',
+                  child: Row(
+                    children: [
+                      const Icon(Icons.save_alt_rounded, size: 18),
+                      const SizedBox(width: 10),
+                      Text(ctx.l10n.t('notes.exportTxt')),
+                    ],
+                  ),
+                ),
+              ],
             ),
             Padding(
               padding: const EdgeInsets.only(right: 12),

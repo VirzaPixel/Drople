@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -13,6 +15,15 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val backgroundChannel = "com.drople.drople/background"
+    private val adbChannel = "com.drople.drople/adb"
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Aplikasi dibuka lagi (mis. setelah di-swipe dari recent apps): izinkan
+        // foreground service dimulai kembali. Penutupan task sendiri ditangani
+        // DropleForegroundService.onTaskRemoved().
+        DropleForegroundService.notifyAppLaunched()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -28,6 +39,72 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, adbChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "detectWifiPort" -> result.success(detectWifiPort())
+                    "openWirelessDebuggingSettings" ->
+                        result.success(openWirelessDebuggingSettings())
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /**
+     * Membaca port Wireless Debugging (Android 11+) dari Settings.Global.
+     * Tidak memakai adb shell/root. Bila kunci tidak tersedia, port = 0.
+     */
+    private fun detectWifiPort(): Map<String, Any> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return mapOf("enabled" to false, "port" to 0, "source" to "unsupported")
+        }
+        return try {
+            var wifiEnabled = 0
+            var adbEnabled = 0
+            var port = 0
+            try {
+                wifiEnabled =
+                    Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0)
+            } catch (_: Throwable) {}
+            try {
+                adbEnabled = Settings.Global.getInt(contentResolver, "adb_enabled", 0)
+            } catch (_: Throwable) {}
+            try {
+                port = Settings.Global.getInt(contentResolver, "adb_wifi_port", 0)
+            } catch (_: Throwable) {}
+            if (port < 1 || port > 65535) port = 0
+            val source = when {
+                port > 0 -> "wireless"
+                adbEnabled == 1 -> "usb"
+                wifiEnabled == 1 -> "wireless-disabled"
+                else -> "none"
+            }
+            mapOf("enabled" to (port > 0), "port" to port, "source" to source)
+        } catch (t: Throwable) {
+            Log.w(TAG, "detectWifiPort gagal", t)
+            mapOf("enabled" to false, "port" to 0, "source" to "error")
+        }
+    }
+
+    /**
+     * Membuka pengaturan Wireless Debugging. Beberapa OEM punya action khusus;
+     * bila tidak tersedia, jatuh ke halaman Developer options.
+     */
+    private fun openWirelessDebuggingSettings(): Boolean {
+        val actions = listOf(
+            "android.settings.WIRELESS_DEBUGGING_SETTINGS",
+            Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS,
+        )
+        for (action in actions) {
+            try {
+                val intent = Intent(action).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                return true
+            } catch (_: Throwable) {}
+        }
+        return false
     }
 
     private fun startBackgroundService(): Boolean {

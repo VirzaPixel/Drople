@@ -46,9 +46,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool _offerDialogOpen = false;
   final Set<String> _handledOffers = <String>{};
   final List<PendingFileOffer> _offerQueue = <PendingFileOffer>[];
-  static const _minimumSplashDuration = Duration(milliseconds: 1500);
-  static const _splashSettleTimeout = Duration(milliseconds: 1200);
-  static const _backgroundSessionLimit = Duration(minutes: 5);
+  static const _minimumSplashDuration = Duration(milliseconds: 2200);
+  static const _splashSettleTimeout = Duration(milliseconds: 900);
+  static const _backgroundSessionLimit = Duration(minutes: 30);
 
   static const _destinations = [
     _Destination('nav.devices', Icons.radar_outlined, Icons.radar_rounded),
@@ -70,14 +70,17 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _bootstrap();
+    // Tunda bootstrap sampai frame pertama splash sudah tampil, lalu beri
+    // jeda singkat agar intro berjalan tanpa kompetisi dengan init berat.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_bootstrap());
+    });
   }
 
   Future<void> _bootstrap() async {
     _splashSettled = Completer<void>();
     try {
-      // Beri kesempatan satu frame ter-render sebelum init FFI sinkron berjalan.
-      await Future<void>.delayed(const Duration(milliseconds: 16));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
       if (!mounted) return;
 
       await _core.init();
@@ -109,9 +112,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       if (!mounted) return;
       await _holdSplashVisible();
       if (!mounted) return;
-      setState(() => _bootstrapStep = _BootstrapStep.ready);
+      setState(() {
+        _bootstrapStep = _BootstrapStep.ready;
+        _splashExiting = true;
+      });
 
-      // Tunggu ripple selesai + satu frame bersih sebelum crossfade.
+      // Tunggu splash memudarkan kontennya sendiri, lalu ganti layar langsung.
       await _waitForSplashSettle();
       if (!mounted) return;
       setState(() => _ready = true);
@@ -121,10 +127,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {
         _error = '$e';
+        _bootstrapStep = _BootstrapStep.ready;
         _splashExiting = true;
       });
-      // Jalur error juga harus settle dulu agar splash tidak memudar saat
-      // arc/bar masih berputar.
+      // Jalur error juga settle dulu agar konten splash tidak dipotong.
       await _waitForSplashSettle();
       if (!mounted) return;
       setState(() => _ready = true);
@@ -436,12 +442,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       );
     }
 
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 320),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      child: child,
-    );
+    return child;
   }
 
   @override
@@ -475,22 +476,41 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
   }
 
+  bool _hasConnectedPeers() {
+    try {
+      return _network
+          .listPeers()
+          .any((peer) => peer.connected || peer.connecting);
+    } catch (e, st) {
+      debugPrint('HomeShell._hasConnectedPeers gagal: $e\n$st');
+      return false;
+    }
+  }
+
   Future<void> _handleBackgrounded() async {
-    if (!_hasActiveTransfer()) {
-      _cancelBackgroundDeadline();
-      await DropleBackgroundService.stop();
-      return;
+    try {
+      // Sesi latar belakang diperlukan selama ada transfer aktif atau peer
+      // yang terhubung/sedang pairing, bukan hanya saat transfer berjalan.
+      if (!_hasActiveTransfer() && !_hasConnectedPeers()) {
+        _cancelBackgroundDeadline();
+        await DropleBackgroundService.stop();
+        return;
+      }
+      final started = await DropleBackgroundService.start();
+      if (!started) {
+        debugPrint('DropleBackgroundService.start gagal saat app dijeda');
+        return;
+      }
+      _scheduleBackgroundDeadline();
+    } catch (e, st) {
+      debugPrint('HomeShell._handleBackgrounded gagal: $e\n$st');
     }
-    final started = await DropleBackgroundService.start();
-    if (!started) {
-      debugPrint('DropleBackgroundService.start gagal saat app dijeda');
-      return;
-    }
-    _scheduleBackgroundDeadline();
   }
 
   Future<void> _handleResumed() async {
     _cancelBackgroundDeadline();
+    // Koneksi tetap hidup di dalam proses saat kembali ke foreground; service
+    // hanya dihentikan bila tidak ada transfer yang masih berjalan.
     if (!_hasActiveTransfer()) {
       await DropleBackgroundService.stop();
     }
@@ -510,6 +530,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   Future<void> _expireBackgroundSession() async {
     _backgroundDeadline = null;
+    // Batas 30 menit tercapai: putuskan peer aktif lalu hentikan service agar
+    // semantiknya sama dengan deadline Kotlin (disconnect + stop), bukan
+    // menyisakan sesi yang hanya hidup sampai proses dibunuh.
     try {
       for (final peer in _network.listPeers()) {
         if (!peer.connected) continue;

@@ -150,7 +150,13 @@ class DropleNetwork {
     final deadline = DateTime.now().add(const Duration(seconds: 12));
     while (true) {
       try {
-        _bindings.pairingConnect(trimmed);
+        if (_injected == null) {
+          await Isolate.run(
+            () => DropleBindings.instance.pairingConnect(trimmed),
+          );
+        } else {
+          _bindings.pairingConnect(trimmed);
+        }
         return;
       } on StateError catch (error) {
         final waitingForPeer =
@@ -218,7 +224,13 @@ class DropleNetwork {
     required String peerId,
     required int targetPort,
   }) async {
-    final localPort = _bindings.adbTunnelStart(peerId, targetPort);
+    // FFI ini bisa menunggu balasan probe ADB hingga belasan detik; jalankan
+    // di isolate terpisah agar UI/Android main thread tidak ANR.
+    final localPort = _injected == null
+        ? await Isolate.run(
+            () => DropleBindings.instance.adbTunnelStart(peerId, targetPort),
+          )
+        : _bindings.adbTunnelStart(peerId, targetPort);
     String? adbOutput;
     if (!Platform.isAndroid && !Platform.isIOS) {
       adbOutput = await _runAdb(['connect', '127.0.0.1:$localPort']);
@@ -236,7 +248,11 @@ class DropleNetwork {
         await _runAdb(['disconnect', '127.0.0.1:${status.localPort}']);
       }
     } catch (_) {}
-    _bindings.adbTunnelStop();
+    if (_injected == null) {
+      await Isolate.run(() => DropleBindings.instance.adbTunnelStop());
+    } else {
+      _bindings.adbTunnelStop();
+    }
   }
 
   Future<String?> runAdbPair(String hostPort, String code) async {

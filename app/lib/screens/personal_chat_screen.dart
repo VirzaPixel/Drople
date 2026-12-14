@@ -47,6 +47,12 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
     }).toList();
   }
 
+  List<PersonalChatMessage> get _pinnedMessages => _messages
+      .where((m) => m.pinned && m.deletedAt == null)
+      .toList()
+      .reversed
+      .toList();
+
   GlobalKey _keyForMessage(String id) =>
       _messageKeys.putIfAbsent(id, GlobalKey.new);
 
@@ -259,6 +265,26 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                   _toast(l.t('personalChat.copied'));
                 },
               ),
+            if (message.deletedAt == null)
+              ListTile(
+                leading: Icon(
+                  message.pinned
+                      ? Icons.push_pin_outlined
+                      : Icons.push_pin_rounded,
+                  color: AppColors.primary,
+                ),
+                title: Text(
+                  l.t(
+                    message.pinned
+                        ? 'personalChat.unpin'
+                        : 'personalChat.pin',
+                  ),
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _togglePin(message);
+                },
+              ),
             ListTile(
               leading: const Icon(
                 Icons.delete_outline_rounded,
@@ -304,6 +330,195 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
           ),
         ),
       );
+  }
+
+  Future<void> _togglePin(PersonalChatMessage message) async {
+    final pin = !message.pinned;
+    await PersonalChat.setMessagePinned(message.id, pin);
+    await _load();
+    if (!mounted) return;
+    _toast(
+      context.l10n.t(
+        pin ? 'personalChat.pinnedToast' : 'personalChat.unpinnedToast',
+      ),
+    );
+  }
+
+  Future<void> _unpinMessage(PersonalChatMessage message) async {
+    await PersonalChat.setMessagePinned(message.id, false);
+    await _load();
+    if (!mounted) return;
+    _toast(context.l10n.t('personalChat.unpinnedToast'));
+  }
+
+  void _jumpToMessage(PersonalChatMessage message) {
+    _dismissKeyboard();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _messageKeys[message.id]?.currentContext;
+      if (ctx == null) {
+        _showPinnedMessageDialog(message);
+        return;
+      }
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 240),
+        alignment: 0.45,
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  Future<void> _showPinnedMessageDialog(PersonalChatMessage message) async {
+    final l = context.l10n;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(l.t('personalChat.pinnedTitle')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (message.attachmentName != null)
+              Row(
+                children: [
+                  const Icon(
+                    Icons.attach_file_rounded,
+                    size: 16,
+                    color: AppColors.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      message.attachmentName!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            if (message.attachmentName != null && message.text.isNotEmpty)
+              const SizedBox(height: 8),
+            if (message.text.isNotEmpty) Text(message.text),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _unpinMessage(message);
+            },
+            child: Text(l.t('personalChat.unpin')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(l.t('personalChat.cancel')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pinnedBanner(L10n l) {
+    final pinned = _pinnedMessages;
+    final text = Theme.of(context).textTheme;
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        border: const Border(
+          bottom: BorderSide(color: AppColors.surfaceContainerHigh),
+        ),
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.push_pin_rounded,
+                      size: 14,
+                      color: AppColors.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      l.t('personalChat.pinnedTitle'),
+                      style: text.labelSmall?.copyWith(
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: pinned.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (_, index) {
+                      final message = pinned[index];
+                      final preview = message.text.isNotEmpty
+                          ? message.text
+                          : (message.attachmentName ?? '');
+                      return Material(
+                        color: AppColors.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(10),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => _jumpToMessage(message),
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 10, right: 2),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 220,
+                                  ),
+                                  child: Text(
+                                    preview,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: text.bodySmall?.copyWith(
+                                      color: AppColors.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () => _unpinMessage(message),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(6),
+                                    child: Icon(
+                                      Icons.close_rounded,
+                                      size: 15,
+                                      color: AppColors.onSurfaceVariant,
+                                      semanticLabel: l.t('personalChat.unpin'),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _toast(String message) {
@@ -496,6 +711,7 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
       body: SafeArea(
         child: Column(
           children: [
+            if (_pinnedMessages.isNotEmpty) _pinnedBanner(l),
             Expanded(
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
@@ -650,12 +866,20 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
           padding: const EdgeInsets.fromLTRB(14, 10, 12, 7),
           decoration: BoxDecoration(
             color: Color.alphaBlend(
-              AppColors.primary.withValues(alpha: isActiveMatch ? 0.26 : 0.18),
+              AppColors.primary.withValues(
+                alpha: isActiveMatch
+                    ? 0.26
+                    : message.pinned
+                    ? 0.22
+                    : 0.18,
+              ),
               AppColors.surfaceContainer,
             ),
             border: Border.all(
               color: isActiveMatch
                   ? AppColors.primary
+                  : message.pinned
+                  ? AppColors.primary.withValues(alpha: 0.55)
                   : AppColors.primary.withValues(alpha: 0.22),
               width: isActiveMatch ? 1.8 : 1.0,
             ),
@@ -685,6 +909,14 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (message.pinned) ...[
+                    const Icon(
+                      Icons.push_pin_rounded,
+                      size: 12,
+                      color: AppColors.primary,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   Text(
                     time,
                     style: theme.textTheme.labelSmall?.copyWith(

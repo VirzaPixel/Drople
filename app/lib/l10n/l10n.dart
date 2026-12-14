@@ -262,6 +262,15 @@ class L10n {
     ),
     'personalChat.searchPrev': ('Hasil sebelumnya', 'Previous match'),
     'personalChat.searchNext': ('Hasil berikutnya', 'Next match'),
+    'personalChat.pin': ('Sematkan', 'Pin'),
+    'personalChat.unpin': ('Lepas sematan', 'Unpin'),
+    'personalChat.pinnedTitle': ('Pesan disematkan', 'Pinned messages'),
+    'personalChat.pinnedEmpty': (
+      'Belum ada pesan disematkan',
+      'No pinned messages',
+    ),
+    'personalChat.pinnedToast': ('Pesan disematkan', 'Message pinned'),
+    'personalChat.unpinnedToast': ('Sematan dilepas', 'Message unpinned'),
     'peers.pairRequestTitle': ('Permintaan koneksi', 'Connection request'),
     'peers.pairRequestMessage': (
       '{device} ingin terhubung ke perangkat ini. Izinkan koneksi?',
@@ -277,6 +286,14 @@ class L10n {
     'peers.relayAdd': ('Tambah', 'Add'),
     'peers.relayAdded': ('Relay ditambahkan', 'Relay added'),
     'peers.relayInvalid': ('Alamat relay tidak valid', 'Invalid relay address'),
+    'wireless.invalidQr': (
+      'QR Wireless Debugging tidak valid',
+      'Invalid Wireless Debugging QR',
+    ),
+    'wireless.peersHint': (
+      'Perangkat ter-pairing. Buka menu Wireless untuk membuka tunnel ADB.',
+      'Device paired. Open Wireless to start the ADB tunnel.',
+    ),
     'files.cancelTitle': ('Batalkan transfer?', 'Cancel transfer?'),
     'files.cancelSendMessage': (
       'Pengiriman {file} akan dihentikan.',
@@ -477,6 +494,19 @@ class L10n {
     ),
     'notes.copyTooltip': ('Salin catatan', 'Copy note'),
     'notes.copied': ('Catatan disalin', 'Note copied'),
+    'notes.exportTxt': ('Simpan sebagai .txt', 'Save as .txt'),
+    'notes.exportTxtSaved': (
+      'Catatan disimpan sebagai {name}',
+      'Note saved as {name}',
+    ),
+    'notes.exportTxtFailed': (
+      'Gagal menyimpan catatan sebagai .txt',
+      'Could not save note as .txt',
+    ),
+    'notes.exportTxtEmpty': (
+      'Tidak ada teks untuk disimpan',
+      'No text to export',
+    ),
     'notes.deleteTitle': ('Hapus catatan?', 'Delete note?'),
     'notes.untitledNote': ('Catatan tanpa judul', 'Untitled note'),
     'notes.cancel': ('Batal', 'Cancel'),
@@ -539,6 +569,31 @@ class L10n {
       'Contoh: 5555 atau port Wireless Debugging',
       'e.g. 5555 or Wireless Debugging port',
     ),
+    'adb.portAutoHint': (
+      'Biarkan kosong untuk mendeteksi port otomatis dari HP.',
+      'Leave empty to auto-detect the port from the phone.',
+    ),
+    'adb.detectedPort': (
+      'Port Wireless Debugging terdeteksi: {port}',
+      'Wireless Debugging port detected: {port}',
+    ),
+    'adb.detectedPortNote': (
+      'Desktop otomatis memakai port ini — tidak perlu mengetik port.',
+      'The desktop uses this port automatically — no need to type it.',
+    ),
+    'adb.detectHint': (
+      'Port belum terdeteksi. Aktifkan Opsi Pengembang > Wireless debugging di HP agar port terisi otomatis.',
+      'Port not detected yet. Enable Developer options > Wireless debugging on the phone so the port is filled automatically.',
+    ),
+    'adb.manualSetup': ('Atur manual', 'Set manually'),
+    'adb.negotiatedPort': (
+      'Port HP dinegosiasikan: {port}',
+      'Negotiated phone port: {port}',
+    ),
+    'adb.failHint': (
+      'Pastikan Wireless debugging aktif di HP, Drople di HP terbuka, dan kedua perangkat ter-pairing di jaringan yang sama.',
+      'Make sure Wireless debugging is on, Drople is open on the phone, and both devices are paired on the same network.',
+    ),
     'adb.peerLabel': ('Perangkat target', 'Target device'),
     'adb.noPairedPeer': (
       'Belum ada perangkat ter-pairing. Lakukan pairing di menu Perangkat dulu.',
@@ -573,22 +628,6 @@ class L10n {
       'Pastikan HP dan desktop berada di jaringan yang sama dan sudah ter-pairing.',
       'Keep the phone and desktop on the same network and paired.',
     ),
-    'adb.hostStep1': (
-      'Di HP Android: aktifkan Opsi Pengembang > Wireless debugging.',
-      'On the Android phone: enable Developer options > Wireless debugging.',
-    ),
-    'adb.hostStep2': (
-      'Catat/salin PORT Wireless debugging di layar HP — biasanya BUKAN 5555.',
-      'Note/copy the Wireless debugging PORT on the phone — it is usually NOT 5555.',
-    ),
-    'adb.hostStep3': (
-      'Di HP Android: nyalakan "Mode Target ADB" dan isi port yang sama.',
-      'On the Android phone: turn on "ADB Target Mode" and enter the same port.',
-    ),
-    'adb.hostStep4': (
-      'Pastikan HP dan desktop di jaringan yang sama serta sudah ter-pairing.',
-      'Keep the phone and desktop on the same network and paired.',
-    ),
     'adb.targetPortChecking': (
       'Memeriksa port {port}...',
       'Checking port {port}...',
@@ -605,6 +644,60 @@ class L10n {
       'Jalankan perintah ini di desktop ini; port di atas hanya ada di desktop ini.',
       'Run this command on THIS desktop; the port above only exists on this desktop.',
     ),
+    'adb.wirelessTitle': ('Wireless Debugging', 'Wireless Debugging'),
+    'adb.wirelessStatusOn': ('Aktif · {endpoint}', 'Active · {endpoint}'),
+    'adb.wirelessStatusOff': ('Nonaktif', 'Inactive'),
+    'adb.wirelessEnable': (
+      'Aktifkan Wireless Debugging',
+      'Enable Wireless Debugging',
+    ),
+    'adb.wirelessShowQr': ('Tampilkan QR', 'Show QR'),
+    'adb.wirelessPortUnknown': (
+      'Port belum terdeteksi. Nyalakan Wireless Debugging, lalu kembali ke halaman ini.',
+      'Port not detected yet. Turn on Wireless Debugging, then return to this page.',
+    ),
+    'adb.wirelessOneLine': (
+      'Jika desktop meminta autentikasi, konfirmasi dialog pairing ADB di HP sekali saja.',
+      'If the desktop asks for authentication, confirm the ADB pairing dialog on the phone once.',
+    ),
+    'adb.wirelessQrTitle': ('QR Wireless Debugging', 'Wireless Debugging QR'),
+    'adb.wirelessQrHint': (
+      'Pindai QR ini di Drople desktop untuk pairing dan tunnel otomatis.',
+      'Scan this QR in Drople desktop for automatic pairing and tunnel.',
+    ),
+    'adb.wirelessQrFailed': (
+      'Gagal membuat QR Wireless Debugging',
+      'Could not create the Wireless Debugging QR',
+    ),
+    'adb.wirelessSettingsFailed': (
+      'Tidak bisa membuka pengaturan Wireless Debugging',
+      'Could not open Wireless Debugging settings',
+    ),
+    'adb.wirelessScanFailed': (
+      'QR Wireless Debugging tidak valid',
+      'Invalid Wireless Debugging QR',
+    ),
+    'adb.wirelessPairingTimeout': (
+      'Perangkat belum muncul setelah pairing. Pastikan Drople di HP terbuka dan satu jaringan.',
+      'Device did not appear after pairing. Make sure Drople is open on the phone and both are on the same network.',
+    ),
+    'adb.wirelessTunnelFailed': (
+      'Gagal memulai tunnel: {error}',
+      'Could not start tunnel: {error}',
+    ),
+    'adb.wirelessConnected': (
+      'Wireless Debugging aktif · {endpoint}',
+      'Wireless Debugging active · {endpoint}',
+    ),
+    'adb.wirelessFromQr': ('Dari QR: {endpoint}', 'From QR: {endpoint}'),
+    'adb.deviceLabel': ('Perangkat: {device}', 'Device: {device}'),
+    'adb.scanWireless': ('Pindai QR Wireless', 'Scan Wireless QR'),
+    'adb.pasteWirelessTitle': ('Tempel QR Wireless', 'Paste Wireless QR'),
+    'adb.pasteWirelessHint': (
+      'Tempel isi QR DRO2 dari HP.',
+      'Paste the DRO2 QR content from the phone.',
+    ),
+    'adb.pasteWirelessAction': ('Hubungkan', 'Connect'),
     'adb.failTitle': ('Tunnel ADB gagal dibuka', 'Failed to open ADB tunnel'),
     'adb.retry': ('Coba lagi', 'Retry'),
     'adb.cancel': ('Batal', 'Cancel'),

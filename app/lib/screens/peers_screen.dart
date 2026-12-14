@@ -13,6 +13,7 @@ import '../services/background_service.dart';
 import '../services/drople_file.dart';
 import '../services/drople_network.dart';
 import '../services/personal_chat.dart';
+import '../services/wireless_qr.dart';
 import '../theme/app_theme.dart';
 import '../widgets/qr_scanner_screen.dart';
 import '../widgets/ui.dart';
@@ -349,6 +350,16 @@ class _PeersScreenState extends State<PeersScreen> {
 
   Future<void> _connect(String raw) async {
     final l = context.l10n;
+    if (WirelessQr.isWireless(raw)) {
+      final payload = WirelessQr.tryParse(raw);
+      if (payload == null) {
+        _toast(l.t('wireless.invalidQr'));
+        return;
+      }
+      _toast(l.t('wireless.peersHint'));
+      await _connect(payload.pairing);
+      return;
+    }
     final isPayload = _isPairingPayload(raw);
     final code = isPayload ? raw.trim() : _normalize(raw);
     if (!isPayload && code.length < 4) {
@@ -436,6 +447,11 @@ class _PeersScreenState extends State<PeersScreen> {
 
   Future<void> _send(PeerEntry peer) async {
     final l = context.l10n;
+    if (!peer.paired || !peer.connected) {
+      _toast(l.t('peers.sendFailed'));
+      _load(silent: false);
+      return;
+    }
     try {
       final file = await FilePicker.pickFile();
       final path = file?.path;
@@ -982,19 +998,24 @@ class _PeersScreenState extends State<PeersScreen> {
     final isAwaitingApproval = _pendingApprovalIds.contains(peer.id);
     final isConnecting = peer.connecting && !isAwaitingApproval;
     final isPaired = peer.paired;
-    final isOnline = isPaired;
+    // Peer hanya boleh dianggap online (dan boleh menerima file) jika sesi
+    // pairing masih aktif DAN transport benar-benar terhubung. `paired` saja
+    // bisa bertahan selama percobaan reconnect, sehingga tidak cukup.
+    final isOnline = isPaired && peer.connected;
+    final isReconnecting = isPaired && !peer.connected && !isAwaitingApproval;
     final status = isAwaitingApproval
         ? l.t('peers.awaitingApproval')
-        : isConnecting
+        : isConnecting || isReconnecting
         ? l.t('peers.connecting')
-        : isPaired
+        : isOnline
         ? l.t('peers.connected')
         : '';
     final kind = _peerKindLabel(l, peer);
     final platform = peer.platformLabel;
     final kindLine = platform.isEmpty ? kind : '$kind · $platform';
-    final statusLine = isAwaitingApproval || isConnecting || isPaired
-        ? '$status${peer.latencyMs != null ? ' · ${peer.latencyMs} ms' : ''}'
+    final statusLine =
+        isAwaitingApproval || isConnecting || isReconnecting || isOnline
+        ? '$status${isOnline && peer.latencyMs != null ? ' · ${peer.latencyMs} ms' : ''}'
         : l.t('peers.lastSeen', {
             'time': formatRelative(peer.lastSeen, english: l.isEnglish),
           });
@@ -1113,7 +1134,7 @@ class _PeersScreenState extends State<PeersScreen> {
                           ),
                         ),
                       )
-                    : isConnecting
+                    : isConnecting || isReconnecting
                     ? OutlinedButton.icon(
                         onPressed: () => _cancelConnect(peer),
                         icon: const SizedBox(
@@ -1324,10 +1345,13 @@ class _RadarCardState extends State<_RadarCard>
         ),
         Text(
           widget.pendingApprovals.contains(peer.id)
-              ? context.l10n.t('peers.awaitingApproval')              : peer.connecting
+              ? context.l10n.t('peers.awaitingApproval')
+              : peer.connecting
               ? context.l10n.t('peers.connecting')
-              : peer.paired
+              : peer.paired && peer.connected
               ? context.l10n.t('peers.connected')
+              : peer.paired
+              ? context.l10n.t('peers.connecting')
               : peer.statusText,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
@@ -1335,7 +1359,7 @@ class _RadarCardState extends State<_RadarCard>
           style: inter(
             8,
             weight: FontWeight.w500,
-            color: peer.paired || peer.connecting
+            color: (peer.paired && peer.connected) || peer.connecting
                 ? AppColors.primary
                 : AppColors.onSurfaceVariant,
           ),
@@ -1372,7 +1396,8 @@ class _RadarCardState extends State<_RadarCard>
               const Spacer(),
               Text(
                 l.t('peers.online', {
-                  'count': '${widget.peers.where((p) => p.paired).length}',
+                  'count':
+                      '${widget.peers.where((p) => p.paired && p.connected).length}',
                 }),
                 style: theme.textTheme.labelSmall,
               ),

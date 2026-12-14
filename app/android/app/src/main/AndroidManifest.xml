@@ -36,6 +36,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- stopWithTask=false agar onTaskRemoved() tetap dipanggil; di sana
+             service langsung mengakhiri sesi (hapus notifikasi, lepas lock).
+             Jika true, service dihentikan sistem tanpa callback. -->
         <service
             android:name=".DropleForegroundService"
             android:exported="false"

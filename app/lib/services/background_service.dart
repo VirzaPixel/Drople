@@ -4,7 +4,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Menjaga proses aplikasi tetap hidup di Android lewat foreground service,
-/// sehingga transfer file P2P tetap berjalan saat aplikasi di latar belakang.
+/// sehingga koneksi P2P (dan transfer file) tetap berjalan saat aplikasi di
+/// latar belakang. Sesi latar belakang dibatasi 30 menit; setelah itu service
+/// berhenti dan peer aktif diputus oleh `HomeShell`.
+///
+/// Menekan Home tetap memakai sesi 30 menit tersebut. Menghapus kartu aplikasi
+/// dari recent apps (task removed) menutup semuanya seketika: notifikasi
+/// dihapus dan service berhenti, tanpa menunggu batas 30 menit. Status
+/// [isRunning] akan bernilai `false` setelah itu (bila proses masih hidup).
 ///
 /// Semua method aman dipanggil di platform non-Android: [start] mengembalikan
 /// `false` dan [stop] tidak melakukan apa-apa.

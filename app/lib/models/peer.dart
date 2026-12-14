@@ -129,7 +129,7 @@ class PeerEntry {
 
   String get statusText {
     if (connecting) return 'Menghubungkan...';
-    if (paired) return 'Terhubung';
+    if (paired) return connected ? 'Terhubung' : 'Offline';
     return 'Belum terhubung';
   }
 }
