@@ -11,6 +11,10 @@ import '../theme/app_theme.dart';
 const String _canvasMarkerPrefix = '<!--drople-canvas:';
 final RegExp _canvasMarkerRegex = RegExp(r'<!--drople-canvas:([\s\S]*?)-->');
 
+double _xyScale(Matrix4 matrix) =>
+    math.sqrt(matrix.storage[0] * matrix.storage[0] +
+        matrix.storage[1] * matrix.storage[1]);
+
 /// A single freehand stroke on [NoteCanvas].
 class CanvasStroke {
   CanvasStroke({
@@ -203,7 +207,7 @@ class _NoteCanvasState extends State<NoteCanvas> {
     super.dispose();
   }
 
-  double get _currentScale => _transformController.value.getMaxScaleOnAxis();
+  double get _currentScale => _xyScale(_transformController.value);
 
   Size _effectiveViewport() {
     if (!_viewportSize.isEmpty) return _viewportSize;
@@ -220,7 +224,7 @@ class _NoteCanvasState extends State<NoteCanvas> {
 
   Matrix4 _clampToCover(Matrix4 matrix, Size viewport, double minScale) {
     if (viewport.isEmpty) return matrix;
-    final currentScale = matrix.getMaxScaleOnAxis();
+    final currentScale = _xyScale(matrix);
     final effectiveMaxScale = math.max(_maxScale, minScale);
     final targetScale = currentScale.clamp(minScale, effectiveMaxScale);
     final scaleRatio = targetScale / currentScale;
@@ -1092,7 +1096,7 @@ class _BoardDotGridPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final matrix = _controller.value;
-    final scale = matrix.getMaxScaleOnAxis().clamp(0.01, 100.0);
+    final scale = _xyScale(matrix).clamp(0.01, 100.0);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
 

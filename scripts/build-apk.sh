@@ -11,7 +11,7 @@ source "$ROOT/scripts/lib/version.sh"
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
 
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  POSSIBLE_NDK="$(ls -d "$HOME/Android/Sdk/ndk/"* /opt/android-sdk/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+  POSSIBLE_NDK="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}/ndk/"* "$HOME/Android/Sdk/ndk/"* /opt/android-sdk/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
   if [ -n "$POSSIBLE_NDK" ]; then
     export ANDROID_NDK_HOME="$POSSIBLE_NDK"
     echo "NDK: $ANDROID_NDK_HOME"
@@ -34,6 +34,10 @@ echo "[2/2] Build APK..."
 cd "$ROOT/app"
 flutter build apk --release
 mkdir -p build
-cp build/app/outputs/flutter-apk/app-release.apk build/Drople.apk
+if [ -f build/app/outputs/flutter-apk/Drople.apk ]; then
+  cp build/app/outputs/flutter-apk/Drople.apk build/Drople.apk
+else
+  cp build/app/outputs/flutter-apk/app-release.apk build/Drople.apk
+fi
 
 echo "Selesai: $ROOT/app/build/Drople.apk"
