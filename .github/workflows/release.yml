@@ -30,10 +30,12 @@ jobs:
         run: |
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
+            VERSION="${VERSION#.}"
             TAG="$GITHUB_REF_NAME"
           elif [[ -n "${{ inputs.version }}" ]]; then
             VERSION="${{ inputs.version }}"
             VERSION="${VERSION#v}"
+            VERSION="${VERSION#.}"
             TAG="v${VERSION}"
           else
             FULL="$(awk -F': *' '/^version:/{print $2; exit}' app/pubspec.yaml)"
