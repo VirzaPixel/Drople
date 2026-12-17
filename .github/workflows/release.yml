@@ -103,6 +103,40 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Gradle Maven Central mirror
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/maven-mirror.gradle" <<'EOF'
+          def rewriteRepo = { ArtifactRepository repo ->
+              if (repo instanceof MavenArtifactRepository) {
+                  def urlStr = repo.url.toString()
+                  if (urlStr.startsWith("https://repo.maven.apache.org/maven2")) {
+                      repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+                  }
+              }
+          }
+
+          allprojects {
+              buildscript {
+                  repositories { all(rewriteRepo) }
+              }
+              repositories { all(rewriteRepo) }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              settings.pluginManagement {
+                  repositories { all(rewriteRepo) }
+              }
+              settings.dependencyResolutionManagement {
+                  repositories { all(rewriteRepo) }
+              }
+          }
+          EOF
+
       - name: Build APK
         env:
           DROPLE_VERSION: ${{ needs.prepare.outputs.version }}
