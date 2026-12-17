@@ -106,6 +106,8 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      # FIX: hanya rewrite URL repo yang sudah ada, TIDAK menambah repo baru
+      # (menambah repo bikin error dengan RepositoriesMode.FAIL_ON_PROJECT_REPOS).
       - name: Configure Gradle Maven Central mirror
         shell: bash
         run: |
@@ -115,24 +117,21 @@ jobs:
 
           def patchRepos = { repos ->
               repos.all { ArtifactRepository repo ->
-                  if (repo instanceof MavenArtifactRepository) {
-                      if (repo.url.toString().startsWith("https://repo.maven.apache.org/maven2")) {
-                          repo.url = uri(mirrorUrl)
-                      }
+                  if (repo instanceof MavenArtifactRepository &&
+                      repo.url.toString().startsWith("https://repo.maven.apache.org/maven2")) {
+                      repo.url = uri(mirrorUrl)
                   }
               }
-              repos.maven { url = uri(mirrorUrl) }
+          }
+
+          settingsEvaluated { settings ->
+              patchRepos(settings.pluginManagement.repositories)
+              patchRepos(settings.dependencyResolutionManagement.repositories)
           }
 
           allprojects {
-              buildscript {
-                  patchRepos(repositories)
-              }
+              buildscript { patchRepos(repositories) }
               patchRepos(repositories)
-          }
-
-          gradle.beforeSettings { settings ->
-              patchRepos(settings.pluginManagement.repositories)
           }
           EOF
 
