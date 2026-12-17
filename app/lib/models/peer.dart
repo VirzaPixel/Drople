@@ -11,6 +11,8 @@ class PeerEntry {
     this.platform = '',
     this.paired = false,
     this.connecting = false,
+    this.adbTargetEnabled = false,
+    this.adbTargetPort = 0,
   });
 
   final String id;
@@ -26,6 +28,8 @@ class PeerEntry {
   final bool paired;
   /// Permintaan pairing sedang menunggu persetujuan perangkat lain.
   final bool connecting;
+  final bool adbTargetEnabled;
+  final int adbTargetPort;
 
   factory PeerEntry.fromJson(Map<String, dynamic> json) {
     return PeerEntry(
@@ -44,6 +48,8 @@ class PeerEntry {
       platform: json['platform'] as String? ?? '',
       paired: json['paired'] as bool? ?? false,
       connecting: json['connecting'] as bool? ?? false,
+      adbTargetEnabled: json['adb_target_enabled'] as bool? ?? false,
+      adbTargetPort: (json['adb_target_port'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -60,6 +66,8 @@ class PeerEntry {
       'platform': platform,
       'paired': paired,
       'connecting': connecting,
+      'adb_target_enabled': adbTargetEnabled,
+      'adb_target_port': adbTargetPort,
     };
   }
 

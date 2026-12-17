@@ -702,3 +702,17 @@ pub extern "C" fn drople_adb_tunnel_status(out_json: *mut *mut c_char) -> c_int 
         write_out(out_json, json)
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn drople_adb_detect_port(out_port: *mut c_int) -> c_int {
+    run(|| {
+        if out_port.is_null() {
+            return Err(DropleError::InvalidInput("null out pointer".into()));
+        }
+        let port = crate::net::detect_local_adb_port()?;
+        unsafe {
+            *out_port = port as c_int;
+        }
+        Ok(())
+    })
+}

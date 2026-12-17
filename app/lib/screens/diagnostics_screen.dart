@@ -1,18 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 
 import '../l10n/l10n.dart';
 import '../models/peer.dart';
 import '../services/adb_wifi_port.dart';
 import '../services/drople_network.dart';
-import '../services/wireless_qr.dart';
 import '../theme/app_theme.dart';
-import '../widgets/qr_scanner_screen.dart';
 import '../widgets/ui.dart';
 
 /// Panel Wireless Debugging: di HP menjadi target ADB, di desktop menjadi
@@ -46,9 +42,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
   bool _detectingPort = false;
   bool _syncingPort = false;
   bool _manualPortExpanded = false;
-  bool _scanningWireless = false;
-  String _wirelessIp = '';
-  int _wirelessPort = 0;
+  int _lastSyncedHostPort = 0;
 
   @override
   void initState() {
@@ -59,7 +53,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
     if (Platform.isAndroid) {
       _detectPort();
       _portTicker = Timer.periodic(
-        const Duration(seconds: 5),
+        const Duration(seconds: 2),
         (_) => _detectPort(),
       );
     }
@@ -80,6 +74,11 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
     try {
       port = await AdbWifiPort.detectWifiPort();
     } catch (_) {}
+    if (port <= 0) {
+      try {
+        port = await widget.network.detectLocalAdbPort() ?? 0;
+      } catch (_) {}
+    }
     try {
       ip = await AdbWifiPort.detectIpAddress();
     } catch (_) {}
@@ -134,6 +133,17 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
           _selectedPeerId =
               (phones.length == 1 ? phones.first : paired.first).id;
         }
+        if (!Platform.isAndroid && _selectedPeerId != null) {
+          final selected = paired.where((p) => p.id == _selectedPeerId);
+          final syncedPort =
+              selected.isNotEmpty ? selected.first.adbTargetPort : 0;
+          if (syncedPort > 0 &&
+              (_adbPort.text.trim().isEmpty ||
+                  _adbPort.text.trim() == '$_lastSyncedHostPort')) {
+            _adbPort.text = '$syncedPort';
+            _lastSyncedHostPort = syncedPort;
+          }
+        }
       });
     } catch (_) {}
   }
@@ -153,211 +163,6 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
       return;
     }
     await _detectPort();
-  }
-
-  Future<void> _showWirelessQr() async {
-    final l = context.l10n;
-    final port = _detectedPort ?? 0;
-    if (port <= 0) return;
-    String? pairing;
-    try {
-      final value = (await widget.network.startPairing()).trim();
-      if (value.isNotEmpty) pairing = value;
-    } catch (_) {}
-    if (!mounted) return;
-    if (pairing == null) {
-      _toast(l.t('adb.wirelessQrFailed'));
-      return;
-    }
-    var ip = _detectedIp;
-    if (ip.isEmpty) {
-      ip = await AdbWifiPort.detectIpAddress();
-    }
-    if (!mounted) return;
-    final data = WirelessQr.encode(
-      pairing: pairing,
-      ip: ip,
-      port: port,
-      peerId: widget.network.localPeerId(),
-      name: widget.network.deviceName ?? '',
-    );
-    final endpoint = ip.isEmpty ? '$port' : '$ip:$port';
-    final theme = Theme.of(context);
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => Dialog(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    ctx.l10n.t('adb.wirelessQrTitle'),
-                    style: theme.textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    ctx.l10n.t('adb.wirelessQrHint'),
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 18),
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: QrImageView(
-                      data: data,
-                      size: 220,
-                      backgroundColor: Colors.white,
-                      eyeStyle: const QrEyeStyle(
-                        eyeShape: QrEyeShape.square,
-                        color: AppColors.surfaceContainerLowest,
-                      ),
-                      dataModuleStyle: const QrDataModuleStyle(
-                        dataModuleShape: QrDataModuleShape.square,
-                        color: AppColors.surfaceContainerLowest,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    endpoint,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontFamily: 'monospace',
-                      color: AppColors.primary,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.check_rounded, size: 18),
-                      label: Text(
-                        MaterialLocalizations.of(ctx).closeButtonLabel,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _scanWirelessQr() async {
-    String? raw;
-    if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS || kIsWeb) {
-      raw = await Navigator.of(context).push<String>(
-        MaterialPageRoute(builder: (_) => const QrScannerScreen()),
-      );
-    } else {
-      raw = await _pasteWirelessPayload();
-    }
-    if (raw == null || raw.trim().isEmpty || !mounted) return;
-    await _connectWirelessQr(raw.trim());
-  }
-
-  Future<String?> _pasteWirelessPayload() async {
-    final l = context.l10n;
-    final controller = TextEditingController();
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l.t('adb.pasteWirelessTitle')),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          minLines: 1,
-          maxLines: 4,
-          decoration: InputDecoration(hintText: l.t('adb.pasteWirelessHint')),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(l.t('adb.cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            child: Text(l.t('adb.pasteWirelessAction')),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _connectWirelessQr(String raw) async {
-    final l = context.l10n;
-    final payload = WirelessQr.tryParse(raw);
-    if (payload == null) {
-      _toast(l.t('adb.wirelessScanFailed'));
-      return;
-    }
-    setState(() {
-      _wirelessIp = payload.ip;
-      _wirelessPort = payload.port;
-      _scanningWireless = true;
-    });
-    try {
-      final alreadyPaired = _pairedPeers.any(
-        (p) => p.id == payload.peerId && p.paired,
-      );
-      if (!alreadyPaired) {
-        await widget.network.connectPairing(payload.pairing);
-      }
-      final peerId = await _waitForPeer(payload.peerId, payload.name);
-      if (peerId == null) {
-        _toast(l.t('adb.wirelessPairingTimeout'));
-        return;
-      }
-      _load();
-      final res = await widget.network.startAdbTunnel(
-        peerId: peerId,
-        targetPort: 0,
-      );
-      if (mounted) {
-        setState(() => _adbOutput = res.adbOutput);
-      }
-      _load();
-      if (mounted) {
-        _toast(
-          l.t('adb.wirelessConnected', {
-            'endpoint': '127.0.0.1:${res.localPort}',
-          }),
-        );
-      }
-    } on StateError catch (e) {
-      _toast(l.t('adb.wirelessTunnelFailed', {'error': e.message}));
-    } catch (e) {
-      _toast(l.t('adb.wirelessTunnelFailed', {'error': '$e'}));
-    } finally {
-      if (mounted) setState(() => _scanningWireless = false);
-    }
-  }
-
-  Future<String?> _waitForPeer(String peerId, String name) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 15));
-    while (DateTime.now().isBefore(deadline)) {
-      try {
-        for (final peer in widget.network.listPeers()) {
-          if (!peer.paired) continue;
-          if (peer.id == peerId) return peer.id;
-          if (peerId.isEmpty && name.isNotEmpty && peer.displayName == name) {
-            return peer.id;
-          }
-        }
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    return null;
   }
 
   Future<void> _toggleAdbTunnel() async {
@@ -580,20 +385,18 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
                 color: AppColors.amber,
               ),
             ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            height: 46,
-            child: FilledButton.icon(
-              onPressed: active ? _showWirelessQr : _openWirelessSettings,
-              icon: Icon(
-                active ? Icons.qr_code_rounded : Icons.settings_rounded,
-              ),
-              label: Text(
-                l.t(active ? 'adb.wirelessShowQr' : 'adb.wirelessEnable'),
+          if (!active) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: FilledButton.icon(
+                onPressed: _openWirelessSettings,
+                icon: const Icon(Icons.settings_rounded),
+                label: Text(l.t('adb.wirelessEnable')),
               ),
             ),
-          ),
+          ],
           const SizedBox(height: 8),
           Text(
             l.t('adb.wirelessOneLine'),
@@ -620,12 +423,6 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
             orElse: () => _pairedPeers.first,
           )
         : null;
-    final wirelessEndpoint = _wirelessPort > 0
-        ? (_wirelessIp.isEmpty
-              ? '$_wirelessPort'
-              : '$_wirelessIp:$_wirelessPort')
-        : '';
-
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -702,7 +499,33 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
                 ),
               ),
             const SizedBox(height: 4),
-            ExpansionTile(
+            if (peer != null && peer.adbTargetEnabled && peer.adbTargetPort > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 6, bottom: 4),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.check_circle_outline_rounded,
+                      size: 15,
+                      color: AppColors.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        l.t('adb.portReceived', {
+                          'port': '${peer.adbTargetPort}',
+                        }),
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: AppColors.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              ExpansionTile(
               tilePadding: EdgeInsets.zero,
               childrenPadding: EdgeInsets.zero,
               initiallyExpanded: _manualPortExpanded,
@@ -732,44 +555,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
               ],
             ),
           ],
-          if (wirelessEndpoint.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                const Icon(
-                  Icons.qr_code_rounded,
-                  size: 14,
-                  color: AppColors.primary,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    l.t('adb.wirelessFromQr', {'endpoint': wirelessEndpoint}),
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: AppColors.primary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
           const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            height: 44,
-            child: OutlinedButton.icon(
-              onPressed: _scanningWireless ? null : _scanWirelessQr,
-              icon: _scanningWireless
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.qr_code_scanner_rounded, size: 18),
-              label: Text(l.t('adb.scanWireless')),
-            ),
-          ),
-          const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             height: 46,

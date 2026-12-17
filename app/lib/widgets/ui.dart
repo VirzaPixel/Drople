@@ -327,6 +327,9 @@ class BrandMark extends StatelessWidget {
           width: size,
           height: size,
           fit: BoxFit.cover,
+          cacheWidth: (size * 3).round(),
+          cacheHeight: (size * 3).round(),
+          filterQuality: FilterQuality.medium,
         ),
       ),
     );

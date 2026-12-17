@@ -40,6 +40,10 @@ pub enum WireMessage {
         port: u16,
         message: String,
     },
+    AdbTargetInfo {
+        enabled: bool,
+        port: u16,
+    },
     TunnelOpen {
         tunnel_id: String,
         target_port: u16,

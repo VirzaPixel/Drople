@@ -220,6 +220,17 @@ class DropleNetwork {
     _bindings.adbSetTarget(enabled, port);
   }
 
+  Future<int?> detectLocalAdbPort() async {
+    try {
+      final port = _injected == null
+          ? await Isolate.run(() => DropleBindings.instance.adbDetectPort())
+          : _bindings.adbDetectPort();
+      return port > 0 ? port : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<({int localPort, String? adbOutput})> startAdbTunnel({
     required String peerId,
     required int targetPort,

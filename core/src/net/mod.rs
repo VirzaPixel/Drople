@@ -378,3 +378,8 @@ pub fn adb_tunnel_status_json() -> Result<String> {
     let status = handle_with(|handle| Ok(handle.adb_tunnel_status()))?;
     Ok(serde_json::to_string(&status)?)
 }
+
+/// Mendeteksi port Wireless Debugging Android (`_adb-tls-connect._tcp.local.`) di perangkat lokal.
+pub fn detect_local_adb_port() -> Result<u16> {
+    Ok(node::detect_local_adb_port()?.unwrap_or(0))
+}

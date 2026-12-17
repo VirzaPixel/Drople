@@ -13,7 +13,7 @@ import '../services/background_service.dart';
 import '../services/drople_file.dart';
 import '../services/drople_network.dart';
 import '../services/personal_chat.dart';
-import '../services/wireless_qr.dart';
+
 import '../theme/app_theme.dart';
 import '../widgets/qr_scanner_screen.dart';
 import '../widgets/ui.dart';
@@ -350,16 +350,6 @@ class _PeersScreenState extends State<PeersScreen> {
 
   Future<void> _connect(String raw) async {
     final l = context.l10n;
-    if (WirelessQr.isWireless(raw)) {
-      final payload = WirelessQr.tryParse(raw);
-      if (payload == null) {
-        _toast(l.t('wireless.invalidQr'));
-        return;
-      }
-      _toast(l.t('wireless.peersHint'));
-      await _connect(payload.pairing);
-      return;
-    }
     final isPayload = _isPairingPayload(raw);
     final code = isPayload ? raw.trim() : _normalize(raw);
     if (!isPayload && code.length < 4) {

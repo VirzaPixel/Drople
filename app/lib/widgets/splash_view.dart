@@ -41,10 +41,10 @@ class SplashView extends StatefulWidget {
 
 class _SplashViewState extends State<SplashView>
     with TickerProviderStateMixin {
-  static const Duration _introDuration = Duration(milliseconds: 800);
-  static const Duration _loadingDelay = Duration(milliseconds: 800);
-  static const Duration _loadingCycle = Duration(milliseconds: 1100);
-  static const Duration _exitDuration = Duration(milliseconds: 300);
+  static const Duration _entryDuration = Duration(milliseconds: 260);
+  static const Duration _loadingDelay = Duration(milliseconds: 260);
+  static const Duration _loadingCycle = Duration(milliseconds: 900);
+  static const Duration _exitDuration = Duration(milliseconds: 220);
 
   static const double _stageSize = 264;
   static const double _markSize = 64;
@@ -54,11 +54,7 @@ class _SplashViewState extends State<SplashView>
   late final AnimationController _loading;
   late final AnimationController _exit;
   late final Animation<double> _logoScale;
-  late final Animation<double> _logoOpacity;
-  late final Animation<Offset> _textSlide;
-  late final Animation<double> _textOpacity;
   late final Animation<double> _contentOpacity;
-  late final Animation<double> _contentScale;
 
   Timer? _loadingTimer;
   bool _showLoading = false;
@@ -69,41 +65,16 @@ class _SplashViewState extends State<SplashView>
   @override
   void initState() {
     super.initState();
-    _intro = AnimationController(vsync: this, duration: _introDuration);
+    _intro = AnimationController(vsync: this, duration: _entryDuration);
     _loading = AnimationController(vsync: this, duration: _loadingCycle);
     _exit = AnimationController(vsync: this, duration: _exitDuration)
       ..addStatusListener(_onExitStatusChanged);
 
-    _logoScale = Tween<double>(begin: 0.86, end: 1).animate(
-      CurvedAnimation(
-        parent: _intro,
-        curve: const Interval(0, 0.7, curve: Curves.easeOutBack),
-      ),
-    );
-    _logoOpacity = Tween<double>(begin: 0, end: 1).animate(
-      CurvedAnimation(
-        parent: _intro,
-        curve: const Interval(0, 0.5, curve: Curves.easeOut),
-      ),
-    );
-    _textSlide = Tween<Offset>(begin: const Offset(0, 0.12), end: Offset.zero)
-        .animate(
-          CurvedAnimation(
-            parent: _intro,
-            curve: const Interval(0.25, 1, curve: Curves.easeOutCubic),
-          ),
-        );
-    _textOpacity = Tween<double>(begin: 0, end: 1).animate(
-      CurvedAnimation(
-        parent: _intro,
-        curve: const Interval(0.2, 0.85, curve: Curves.easeInOut),
-      ),
+    _logoScale = Tween<double>(begin: 0.92, end: 1).animate(
+      CurvedAnimation(parent: _intro, curve: Curves.easeOutCubic),
     );
     _contentOpacity = Tween<double>(begin: 1, end: 0).animate(
       CurvedAnimation(parent: _exit, curve: Curves.easeIn),
-    );
-    _contentScale = Tween<double>(begin: 1, end: 0.97).animate(
-      CurvedAnimation(parent: _exit, curve: Curves.easeInOut),
     );
 
     _loadingTimer = Timer(_loadingDelay, _revealLoading);
@@ -214,80 +185,68 @@ class _SplashViewState extends State<SplashView>
             child: RepaintBoundary(
               child: FadeTransition(
                 opacity: _contentOpacity,
-                child: ScaleTransition(
-                  scale: _contentScale,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: _stageSize,
-                        height: _stageSize,
-                        child: Center(
-                          child: RepaintBoundary(
-                            child: ScaleTransition(
-                              scale: _logoScale,
-                              child: FadeTransition(
-                                opacity: _logoOpacity,
-                                child: Container(
-                                  width: _markSize,
-                                  height: _markSize,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: AppColors.surfaceContainer.withValues(
-                                      alpha: 0.72,
-                                    ),
-                                    border: Border.all(
-                                      color: AppColors.primary.withValues(
-                                        alpha: 0.16,
-                                      ),
-                                    ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: _stageSize,
+                      height: _stageSize,
+                      child: Center(
+                        child: RepaintBoundary(
+                          child: ScaleTransition(
+                            scale: _logoScale,
+                            child: Container(
+                              width: _markSize,
+                              height: _markSize,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: AppColors.surfaceContainer.withValues(
+                                  alpha: 0.72,
+                                ),
+                                border: Border.all(
+                                  color: AppColors.primary.withValues(
+                                    alpha: 0.16,
                                   ),
-                                  alignment: Alignment.center,
-                                  child: const BrandMark(size: 52),
                                 ),
                               ),
+                              alignment: Alignment.center,
+                              child: const BrandMark(size: 52),
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      SlideTransition(
-                        position: _textSlide,
-                        child: FadeTransition(
-                          opacity: _textOpacity,
-                          child: Text(
-                            'Drople',
-                            style: theme.textTheme.headlineMedium?.copyWith(
-                              letterSpacing: -0.4,
-                            ),
-                          ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Drople',
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        letterSpacing: -0.4,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 20,
+                      child: Text(
+                        _stepLabel(l),
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: AppColors.onSurfaceVariant,
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        height: 20,
-                        child: Text(
-                          _stepLabel(l),
-                          maxLines: 1,
-                          softWrap: false,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: AppColors.onSurfaceVariant,
-                          ),
-                        ),
+                    ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: _barWidth,
+                      height: 3,
+                      child: _LoadingBar(
+                        animation: _loading,
+                        visible: _showLoading,
                       ),
-                      const SizedBox(height: 20),
-                      SizedBox(
-                        width: _barWidth,
-                        height: 3,
-                        child: _LoadingBar(
-                          animation: _loading,
-                          visible: _showLoading,
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),

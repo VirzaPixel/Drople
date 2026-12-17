@@ -98,6 +98,10 @@ pub struct PeerEntry {
     /// `true` selama permintaan pairing keluar menunggu persetujuan.
     #[serde(default)]
     pub connecting: bool,
+    #[serde(default)]
+    pub adb_target_enabled: bool,
+    #[serde(default)]
+    pub adb_target_port: u16,
 }
 
 /// Permintaan transfer file yang menunggu persetujuan pengguna.
@@ -692,6 +696,7 @@ async fn run(
                             verified: false,
                             paired: false,
                             connecting: false,
+                            ..Default::default()
                         });
                     if entry.name.trim().is_empty() {
                         entry.name = format!("Perangkat {}", pairing::short_code(&peer.id));
@@ -898,6 +903,18 @@ async fn run(
                                     channel,
                                     WireMessage::PairingResult { accepted: true },
                                 );
+                                if let Ok(peer) = peer_id.parse::<PeerId>() {
+                                    let (enabled, port) = shared
+                                        .lock()
+                                        .map(|s| (s.adb_target_enabled, s.adb_target_port))
+                                        .unwrap_or((false, 5555));
+                                    if enabled {
+                                        swarm.behaviour_mut().wire.send_request(
+                                            &peer,
+                                            WireMessage::AdbTargetInfo { enabled, port },
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -960,9 +977,26 @@ async fn run(
                     }
                     Ok(NetworkCommand::SetAdbTarget { enabled, port }) => {
                         let effective_port = if port == 0 { 5555 } else { port };
+                        let mut paired_peers = Vec::new();
                         if let Ok(mut state) = shared.lock() {
                             state.adb_target_enabled = enabled;
                             state.adb_target_port = effective_port;
+                            for (pid, entry) in &state.peers {
+                                if entry.paired && entry.connected {
+                                    if let Ok(peer) = pid.parse::<PeerId>() {
+                                        paired_peers.push(peer);
+                                    }
+                                }
+                            }
+                        }
+                        for peer in paired_peers {
+                            swarm.behaviour_mut().wire.send_request(
+                                &peer,
+                                WireMessage::AdbTargetInfo {
+                                    enabled,
+                                    port: effective_port,
+                                },
+                            );
                         }
                         if !enabled {
                             wire.tunnels.clear();
@@ -1244,6 +1278,7 @@ fn upsert_peer(
             verified: false,
             paired: false,
             connecting: false,
+            ..Default::default()
         });
         if let Some(n) = name {
             entry.name = n.to_string();
@@ -2654,6 +2689,17 @@ fn handle_wire_response(
                 }
                 if !accepted {
                     let _ = swarm.disconnect_peer_id(peer);
+                } else {
+                    let (enabled, port) = shared
+                        .lock()
+                        .map(|s| (s.adb_target_enabled, s.adb_target_port))
+                        .unwrap_or((false, 5555));
+                    if enabled {
+                        swarm.behaviour_mut().wire.send_request(
+                            &peer,
+                            WireMessage::AdbTargetInfo { enabled, port },
+                        );
+                    }
                 }
             }
         }
@@ -2887,6 +2933,19 @@ fn handle_incoming_request(
         }
         WireMessage::AdbProbeResult { .. } => {
             WireMessage::nack("hasil pemeriksaan ADB tidak valid sebagai permintaan")
+        }
+        WireMessage::AdbTargetInfo { enabled, port } => {
+            if !is_peer_paired(shared, peer) {
+                return WireMessage::nack("koneksi belum diizinkan");
+            }
+            let id = peer.to_string();
+            if let Ok(mut state) = shared.lock() {
+                if let Some(entry) = state.peers.get_mut(&id) {
+                    entry.adb_target_enabled = enabled;
+                    entry.adb_target_port = port;
+                }
+            }
+            WireMessage::ack("ok")
         }
         WireMessage::DisconnectNotice => {
             WireMessage::nack("pemberitahuan putus harus diproses oleh handler khusus")
@@ -3325,6 +3384,64 @@ fn spawn_tcp_relay(
     });
 
     write_tx
+}
+
+/// Mendeteksi port Wireless Debugging Android (`_adb-tls-connect._tcp.local.`)
+/// melalui mDNS di jaringan lokal perangkat ini.
+pub fn detect_local_adb_port() -> Result<Option<u16>> {
+    use mdns_sd::{ServiceDaemon, ServiceEvent};
+    use std::net::IpAddr;
+
+    let daemon = ServiceDaemon::new()
+        .map_err(|e| DropleError::Network(format!("gagal memulai mDNS ADB: {e}")))?;
+    let receiver = daemon
+        .browse("_adb-tls-connect._tcp.local.")
+        .map_err(|e| DropleError::Network(format!("gagal browse mDNS ADB: {e}")))?;
+
+    let mut local_ips: std::collections::HashSet<IpAddr> = std::collections::HashSet::new();
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                local_ips.insert(addr.ip());
+            }
+        }
+    }
+    local_ips.insert(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+
+    let deadline = Instant::now() + Duration::from_millis(900);
+    let mut fallback_port: Option<u16> = None;
+    let mut matched_port: Option<u16> = None;
+
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(remaining.min(Duration::from_millis(120))) {
+            Ok(ServiceEvent::ServiceResolved(info)) => {
+                let port = info.get_port();
+                if port > 0 {
+                    let addrs = info.get_addresses();
+                    if addrs.iter().any(|ip| local_ips.contains(&ip.to_ip_addr())) {
+                        matched_port = Some(port);
+                        break;
+                    }
+                    if fallback_port.is_none() {
+                        fallback_port = Some(port);
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(flume_or_timeout) => {
+                let msg = flume_or_timeout.to_string();
+                if !msg.contains("timed out") {
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Ok(status) = daemon.shutdown() {
+        let _ = status.recv_timeout(Duration::from_millis(400));
+    }
+    Ok(matched_port.or(fallback_port))
 }
 
 fn prepare_incoming(

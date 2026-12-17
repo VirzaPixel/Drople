@@ -286,14 +286,6 @@ class L10n {
     'peers.relayAdd': ('Tambah', 'Add'),
     'peers.relayAdded': ('Relay ditambahkan', 'Relay added'),
     'peers.relayInvalid': ('Alamat relay tidak valid', 'Invalid relay address'),
-    'wireless.invalidQr': (
-      'QR Wireless Debugging tidak valid',
-      'Invalid Wireless Debugging QR',
-    ),
-    'wireless.peersHint': (
-      'Perangkat ter-pairing. Buka menu Wireless untuk membuka tunnel ADB.',
-      'Device paired. Open Wireless to start the ADB tunnel.',
-    ),
     'files.cancelTitle': ('Batalkan transfer?', 'Cancel transfer?'),
     'files.cancelSendMessage': (
       'Pengiriman {file} akan dihentikan.',
@@ -611,6 +603,19 @@ class L10n {
       'Off — enable to allow ADB tunnel connections',
     ),
     'adb.commandLabel': ('Perintah ADB', 'ADB command'),
+    'adb.detecting': (
+      'Mendeteksi port Wireless Debugging HP…',
+      'Detecting phone Wireless Debugging port…',
+    ),
+    'adb.notDetected': (
+      'Port Wireless Debugging belum terdeteksi. Pastikan Wireless Debugging aktif di Opsi Developer, lalu ketuk Deteksi Ulang.',
+      'Wireless Debugging port not detected yet. Enable Wireless Debugging in Developer Options, then tap Redetect.',
+    ),
+    'adb.redetect': ('Deteksi Ulang', 'Redetect'),
+    'adb.portReceived': (
+      'Port diterima otomatis dari HP: {port}',
+      'Port auto-synced from phone: {port}',
+    ),
     'adb.setupTitle': ('Langkah setup', 'Setup steps'),
     'adb.androidStep1': (
       'Aktifkan Opsi Pengembang > Wireless debugging di HP Android.',
@@ -651,7 +656,6 @@ class L10n {
       'Aktifkan Wireless Debugging',
       'Enable Wireless Debugging',
     ),
-    'adb.wirelessShowQr': ('Tampilkan QR', 'Show QR'),
     'adb.wirelessPortUnknown': (
       'Port belum terdeteksi. Nyalakan Wireless Debugging, lalu kembali ke halaman ini.',
       'Port not detected yet. Turn on Wireless Debugging, then return to this page.',
@@ -660,44 +664,11 @@ class L10n {
       'Jika desktop meminta autentikasi, konfirmasi dialog pairing ADB di HP sekali saja.',
       'If the desktop asks for authentication, confirm the ADB pairing dialog on the phone once.',
     ),
-    'adb.wirelessQrTitle': ('QR Wireless Debugging', 'Wireless Debugging QR'),
-    'adb.wirelessQrHint': (
-      'Pindai QR ini di Drople desktop untuk pairing dan tunnel otomatis.',
-      'Scan this QR in Drople desktop for automatic pairing and tunnel.',
-    ),
-    'adb.wirelessQrFailed': (
-      'Gagal membuat QR Wireless Debugging',
-      'Could not create the Wireless Debugging QR',
-    ),
     'adb.wirelessSettingsFailed': (
       'Tidak bisa membuka pengaturan Wireless Debugging',
       'Could not open Wireless Debugging settings',
     ),
-    'adb.wirelessScanFailed': (
-      'QR Wireless Debugging tidak valid',
-      'Invalid Wireless Debugging QR',
-    ),
-    'adb.wirelessPairingTimeout': (
-      'Perangkat belum muncul setelah pairing. Pastikan Drople di HP terbuka dan satu jaringan.',
-      'Device did not appear after pairing. Make sure Drople is open on the phone and both are on the same network.',
-    ),
-    'adb.wirelessTunnelFailed': (
-      'Gagal memulai tunnel: {error}',
-      'Could not start tunnel: {error}',
-    ),
-    'adb.wirelessConnected': (
-      'Wireless Debugging aktif · {endpoint}',
-      'Wireless Debugging active · {endpoint}',
-    ),
-    'adb.wirelessFromQr': ('Dari QR: {endpoint}', 'From QR: {endpoint}'),
     'adb.deviceLabel': ('Perangkat: {device}', 'Device: {device}'),
-    'adb.scanWireless': ('Pindai QR Wireless', 'Scan Wireless QR'),
-    'adb.pasteWirelessTitle': ('Tempel QR Wireless', 'Paste Wireless QR'),
-    'adb.pasteWirelessHint': (
-      'Tempel isi QR DRO2 dari HP.',
-      'Paste the DRO2 QR content from the phone.',
-    ),
-    'adb.pasteWirelessAction': ('Hubungkan', 'Connect'),
     'adb.failTitle': ('Tunnel ADB gagal dibuka', 'Failed to open ADB tunnel'),
     'adb.retry': ('Coba lagi', 'Retry'),
     'adb.cancel': ('Batal', 'Cancel'),

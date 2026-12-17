@@ -9,11 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 
 /**
@@ -27,8 +24,8 @@ import androidx.core.app.NotificationCompat
  * - MulticastLock: mDNS/service discovery tetap menerima paket multicast.
  *
  * Siklus hidup:
- * - Tombol Home / aplikasi ke latar belakang: service tetap hidup dan
- *   menghormati batas sesi 30 menit.
+ * - Tombol Home / aplikasi ke latar belakang: service tetap hidup tanpa batas
+ *   waktu agar koneksi P2P dan transfer tetap berjalan.
  * - Kartu aplikasi di-swipe dari recent apps (task removed): sesi langsung
  *   berakhir (notifikasi dihapus, lock dilepas, service berhenti). Service
  *   memakai START_NOT_STICKY sehingga tidak dihidupkan lagi oleh sistem
@@ -45,9 +42,6 @@ class DropleForegroundService : Service() {
         private const val CHANNEL_ID = "drople_p2p"
         private const val NOTIFICATION_ID = 7101
         private const val LOCK_TAG = "drople:background"
-        private const val PREFS_NAME = "drople_background"
-        private const val KEY_DEADLINE = "deadline_elapsed_ms"
-        private const val SESSION_TIMEOUT_MS = 30 * 60 * 1000L
 
         /** True selama service aktif; dibaca lewat MethodChannel `isRunning`. */
         @Volatile
@@ -73,12 +67,6 @@ class DropleForegroundService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val deadlineRunnable = Runnable { endSession() }
-    private val deadlinePrefs by lazy {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    }
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -89,6 +77,17 @@ class DropleForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Pastikan startForeground dipanggil lebih dulu sebelum stopSelf()
+        // agar pemanggilan via startForegroundService() tidak memicu
+        // ForegroundServiceDidNotStartInTimeException di Android 8+.
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        } catch (t: Throwable) {
+            // Mis. POST_NOTIFICATIONS ditolak / FGS dibatasi sistem. Jangan
+            // sampai service crash; lock tetap dipegang selama proses hidup.
+            android.util.Log.w("DropleFgs", "startForeground gagal", t)
+        }
+
         if (intent?.action == ACTION_STOP) {
             endSession()
             return START_NOT_STICKY
@@ -98,72 +97,29 @@ class DropleForegroundService : Service() {
         // notifikasi/service, walau ada start sisa dari lapisan Dart.
         if (taskRemovedByUser) {
             android.util.Log.i("DropleFgs", "start diabaikan: task sudah dihapus")
-            stopSelf()
+            endSession()
             return START_NOT_STICKY
         }
 
-        // Jaga service tetap di foreground. Intent bisa null bila sistem
-        // mengirim ulang start command; tetap aman karena service berjalan.
-        try {
-            startForeground(NOTIFICATION_ID, buildNotification())
-        } catch (t: Throwable) {
-            // Mis. POST_NOTIFICATIONS ditolak / FGS dibatasi sistem. Jangan
-            // sampai service crash; lock tetap dipegang selama proses hidup.
-            android.util.Log.w("DropleFgs", "startForeground gagal", t)
-        }
-
-        // acquireLocks() idempoten dan scheduleDeadline() menghormati sisa
-        // deadline tersimpan, sehingga panggilan start berulang tidak
-        // memperpanjang sesi 30 menit.
         acquireLocks()
-        scheduleDeadline()
         return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Aplikasi di-swipe dari recent apps = tutup penuh: hapus notifikasi,
-        // lepas lock, batalkan deadline, dan hentikan service seketika. Ini
-        // berbeda dari tombol Home, yang tetap memakai sesi 30 menit.
+        // lepas lock, dan hentikan service seketika.
         taskRemovedByUser = true
         endSession()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(deadlineRunnable)
         releaseLocks()
         isRunning = false
         super.onDestroy()
     }
 
-    /**
-     * Menjadwalkan berhenti otomatis. Deadline disimpan dalam elapsedRealtime
-     * sehingga start ulang dalam proses yang sama tetap menghormati sisa waktu
-     * sesi, bukan memulai ulang 30 menit. Deadline baru hanya dibuat bila
-     * belum ada (mis. sesi lama sudah berakhir), sehingga pemanggilan start
-     * berulang tidak memperpanjang sesi.
-     */
-    private fun scheduleDeadline() {
-        val now = SystemClock.elapsedRealtime()
-        val stored = deadlinePrefs.getLong(KEY_DEADLINE, 0L)
-        val deadline = if (stored == 0L) now + SESSION_TIMEOUT_MS else stored
-        val remaining = deadline - now
-        if (remaining <= 0L) {
-            endSession()
-            return
-        }
-        deadlinePrefs.edit().putLong(KEY_DEADLINE, deadline).apply()
-        handler.removeCallbacks(deadlineRunnable)
-        handler.postDelayed(deadlineRunnable, remaining)
-    }
-
     private fun endSession() {
-        handler.removeCallbacks(deadlineRunnable)
-        try {
-            deadlinePrefs.edit().remove(KEY_DEADLINE).apply()
-        } catch (t: Throwable) {
-            android.util.Log.w("DropleFgs", "hapus deadline gagal", t)
-        }
         releaseLocks()
         try {
             stopForeground(true)

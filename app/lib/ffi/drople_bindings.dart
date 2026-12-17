@@ -651,4 +651,19 @@ class DropleBindings {
   }
 
   String adbTunnelStatusJson() => _stringOut('drople_adb_tunnel_status');
+
+  int adbDetectPort() {
+    final outPort = malloc<ffi.Int32>();
+    try {
+      final rc = _lib.lookupFunction<_BoolOutNative, _BoolOutDart>(
+        'drople_adb_detect_port',
+      )(outPort);
+      if (rc != 0) {
+        throw StateError('drople_adb_detect_port gagal (kode $rc)');
+      }
+      return outPort.value;
+    } finally {
+      malloc.free(outPort);
+    }
+  }
 }
