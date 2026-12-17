@@ -34,6 +34,19 @@ class AdbWifiPort {
     }
   }
 
+  /// Memberi tahu Android untuk menjaga koneksi Wireless Debugging tetap
+  /// hidup (foreground service + wake/Wi-Fi lock + layar tetap menyala)
+  /// selama tunnel ADB dari desktop aktif.
+  static Future<void> setWirelessKeepAlive(bool enabled) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>(
+        'setWirelessKeepAlive',
+        {'enabled': enabled},
+      );
+    } catch (_) {}
+  }
+
   /// Alamat IPv4 non-loopback untuk ditampilkan di QR/panel.
   static Future<String> detectIpAddress() async {
     try {

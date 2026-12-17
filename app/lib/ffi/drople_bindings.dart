@@ -400,6 +400,9 @@ class DropleBindings {
   int networkStop() =>
       _lib.lookupFunction<_NoArgNative, _NoArgDart>('drople_network_stop')();
 
+  int networkStopGraceful() => _lib
+      .lookupFunction<_NoArgNative, _NoArgDart>('drople_network_stop_graceful')();
+
   String localPeerId() => _stringOut('drople_local_peer_id');
 
   String localFingerprint() => _stringOut('drople_local_fingerprint');

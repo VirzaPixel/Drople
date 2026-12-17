@@ -42,6 +42,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
   bool _detectingPort = false;
   bool _syncingPort = false;
   bool _manualPortExpanded = false;
+  int? _manualPort;
+  bool _wirelessKeepAlive = false;
   int _lastSyncedHostPort = 0;
 
   @override
@@ -53,7 +55,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
     if (Platform.isAndroid) {
       _detectPort();
       _portTicker = Timer.periodic(
-        const Duration(seconds: 2),
+        const Duration(seconds: 1),
         (_) => _detectPort(),
       );
     }
@@ -111,12 +113,21 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
     _load();
   }
 
+  void _syncWirelessKeepAlive(AdbTunnelStatus? status) {
+    if (!Platform.isAndroid) return;
+    final wanted = status?.incomingActive ?? false;
+    if (wanted == _wirelessKeepAlive) return;
+    _wirelessKeepAlive = wanted;
+    unawaited(AdbWifiPort.setWirelessKeepAlive(wanted));
+  }
+
   void _load() {
     try {
       AdbTunnelStatus? status;
       try {
         status = widget.network.adbTunnelStatus();
       } catch (_) {}
+      _syncWirelessKeepAlive(status);
       List<PeerEntry> paired = const [];
       try {
         paired = widget.network.listPeers().where((p) => p.paired).toList();
@@ -153,6 +164,21 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
     final parsed = int.tryParse(_adbPort.text.trim());
     if (parsed == null || parsed < 1 || parsed > 65535) return 0;
     return parsed;
+  }
+
+  void _applyManualPort() {
+    final port = int.tryParse(_adbPort.text.trim());
+    if (port == null || port < 1 || port > 65535) {
+      _toast(context.l10n.t('adb.portInvalid'));
+      return;
+    }
+    try {
+      widget.network.setAdbTarget(enabled: true, port: port);
+      setState(() => _manualPort = port);
+      _load();
+    } catch (e) {
+      _toast('$e');
+    }
   }
 
   Future<void> _openWirelessSettings() async {
@@ -311,9 +337,12 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
   Widget _androidWirelessCard(ThemeData theme) {
     final l = context.l10n;
     final detected = _detectedPort ?? 0;
-    final active = detected > 0;
+    final effectivePort = detected > 0 ? detected : (_manualPort ?? 0);
+    final active = effectivePort > 0;
     final endpoint = active
-        ? (_detectedIp.isEmpty ? '$detected' : '$_detectedIp:$detected')
+        ? (_detectedIp.isEmpty
+              ? '$effectivePort'
+              : '$_detectedIp:$effectivePort')
         : '';
     return AppCard(
       child: Column(
@@ -378,13 +407,45 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen>
                 ],
               ),
             )
-          else
+          else ...[
             Text(
               l.t('adb.wirelessPortUnknown'),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: AppColors.amber,
               ),
             ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: Text(
+                l.t('adb.manualSetup'),
+                style: theme.textTheme.labelMedium,
+              ),
+              subtitle: Text(
+                l.t('adb.portHint'),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: AppColors.onSurfaceVariant,
+                ),
+              ),
+              children: [
+                TextField(
+                  controller: _adbPort,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: l.t('adb.portLabel'),
+                    hintText: l.t('adb.portHint'),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: _applyManualPort,
+                    child: Text(l.t('editor.save')),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (!active) ...[
             const SizedBox(height: 12),
             SizedBox(

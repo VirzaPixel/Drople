@@ -53,10 +53,24 @@ pub fn start() -> Result<()> {
 }
 
 pub fn stop() {
+    stop_internal(false);
+}
+
+/// Menghentikan jaringan sambil memberi tahu peer agar langsung offline.
+/// Dipakai saat aplikasi desktop benar-benar ditutup.
+pub fn stop_graceful() {
+    stop_internal(true);
+}
+
+fn stop_internal(notify_peers: bool) {
     let was_running = is_running();
     if let Ok(mut guard) = slot().lock() {
         if let Some(handle) = guard.take() {
-            handle.stop();
+            if notify_peers {
+                handle.stop();
+            } else {
+                handle.stop_quiet();
+            }
         }
     }
     if was_running {

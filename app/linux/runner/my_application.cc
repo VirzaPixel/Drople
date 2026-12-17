@@ -7,6 +7,9 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  GtkWindow* window;
+  FlMethodChannel* lifecycle_channel;
+  gboolean closing;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -14,6 +17,58 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+}
+
+static void close_window_now(MyApplication* self) {
+  if (self->window == nullptr) return;
+  GtkWindow* window = self->window;
+  self->window = nullptr;
+  gtk_widget_destroy(GTK_WIDGET(window));
+}
+
+static void on_closing_reply(GObject* source, GAsyncResult* result,
+                             gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  g_autoptr(GError) error = nullptr;
+  FlMethodResponse* response = fl_method_channel_invoke_method_finish(
+      FL_METHOD_CHANNEL(source), result, &error);
+  if (response != nullptr) g_object_unref(response);
+  if (error != nullptr) {
+    g_warning("Gagal memberi tahu Dart saat menutup aplikasi: %s",
+              error->message);
+  }
+  close_window_now(self);
+}
+
+static gboolean on_closing_timeout(gpointer user_data) {
+  close_window_now(MY_APPLICATION(user_data));
+  return G_SOURCE_REMOVE;
+}
+
+// Tahan penutupan window sebentar agar Dart bisa mengirim pemberitahuan
+// putus ke peer (dan melepas sesi) sebelum proses benar-benar berhenti.
+static gboolean on_window_delete(GtkWidget* widget, GdkEvent* event,
+                                 gpointer user_data) {
+  (void)widget;
+  (void)event;
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (self->closing) return TRUE;
+  self->closing = TRUE;
+  if (self->lifecycle_channel != nullptr) {
+    fl_method_channel_invoke_method(self->lifecycle_channel, "closing", nullptr,
+                                    nullptr, on_closing_reply, self);
+    g_timeout_add(3500, on_closing_timeout, self);
+  } else {
+    close_window_now(self);
+  }
+  return TRUE;
+}
+
+static void on_window_destroy(GtkWidget* widget, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (self->window == GTK_WINDOW(widget)) {
+    self->window = nullptr;
+  }
 }
 
 // Implements GApplication::activate.
@@ -67,6 +122,11 @@ static void my_application_activate(GApplication* application) {
 
   gtk_window_set_default_size(window, 1280, 720);
 
+  self->window = window;
+  self->closing = FALSE;
+  g_signal_connect(window, "delete-event", G_CALLBACK(on_window_delete), self);
+  g_signal_connect(window, "destroy", G_CALLBACK(on_window_destroy), self);
+
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
@@ -87,6 +147,11 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  self->lifecycle_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "com.drople.drople/lifecycle",
+      FL_METHOD_CODEC(fl_standard_method_codec_new()));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

@@ -233,6 +233,12 @@ pub extern "C" fn drople_network_stop() -> c_int {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn drople_network_stop_graceful() -> c_int {
+    crate::net::stop_graceful();
+    0
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn drople_set_device_name(name: *const c_char) -> c_int {
     let name = match cstr_to_string(name) {
         Ok(v) => v,

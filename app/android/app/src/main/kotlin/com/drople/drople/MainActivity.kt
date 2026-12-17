@@ -8,14 +8,18 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 
 class MainActivity : FlutterActivity() {
@@ -23,6 +27,9 @@ class MainActivity : FlutterActivity() {
     private val adbChannel = "com.drople.drople/adb"
 
     @Volatile private var nsdPort = 0
+    @Volatile private var propPort = 0
+    @Volatile private var propCheckedAt = 0L
+    @Volatile private var propChecking = false
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val resolvedPorts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val resolvingServices =
@@ -34,6 +41,11 @@ class MainActivity : FlutterActivity() {
         // foreground service dimulai kembali. Penutupan task sendiri ditangani
         // DropleForegroundService.onTaskRemoved().
         DropleForegroundService.notifyAppLaunched()
+        // Mulai discovery mDNS lebih awal (bukan saat halaman Wireless
+        // dibuka) supaya port sudah ter-cache begitu pengguna membukanya.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ensureAdbDiscovery()
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -56,6 +68,10 @@ class MainActivity : FlutterActivity() {
                     "detectWifiPort" -> result.success(detectWifiPort())
                     "openWirelessDebuggingSettings" ->
                         result.success(openWirelessDebuggingSettings())
+                    "setWirelessKeepAlive" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        result.success(setWirelessKeepAlive(enabled))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -88,10 +104,20 @@ class MainActivity : FlutterActivity() {
             // Port mDNS sudah diverifikasi lewat koneksi loopback, jadi
             // prioritaskan di atas nilai Settings yang bisa saja basi.
             val mdnsPort = detectPortFromNsd()
-            port = if (mdnsPort > 0) mdnsPort else settingPort
+            val adbPropPort = if (mdnsPort == 0 && settingPort == 0) {
+                detectPortFromProp()
+            } else {
+                0
+            }
+            port = when {
+                mdnsPort > 0 -> mdnsPort
+                settingPort > 0 -> settingPort
+                else -> adbPropPort
+            }
             var source = when {
                 mdnsPort > 0 -> "mdns"
                 settingPort > 0 -> "wireless"
+                adbPropPort > 0 -> "prop"
                 else -> "none"
             }
             val enabled = port > 0
@@ -194,31 +220,107 @@ class MainActivity : FlutterActivity() {
                     resolvingServices.remove(key)
                     val port = info.port
                     if (port !in 1..65535) return
-                    // Pastikan port benar-benar milik adbd di perangkat ini:
-                    // adbd listen di semua interface, jadi koneksi loopback
-                    // harus berhasil. Ini juga menyaring mDNS perangkat lain.
+                    // Utamakan layanan yang alamat host-nya memang alamat
+                    // perangkat ini: tidak perlu verifikasi tambahan dan
+                    // tidak membuang port sah hanya karena OEM membatasi
+                    // koneksi loopback ke adbd.
+                    if (isLocalHost(info.host)) {
+                        acceptPort(key, port)
+                        return
+                    }
+                    // Fallback: bila host tidak dikenali, cek apakah port
+                    // benar-benar listen di loopback perangkat ini.
                     Thread {
-                        val reachable = try {
-                            Socket().use { socket ->
-                                socket.connect(
-                                    InetSocketAddress("127.0.0.1", port),
-                                    600,
-                                )
-                            }
-                            true
-                        } catch (_: Throwable) {
-                            false
-                        }
-                        if (reachable) {
-                            resolvedPorts[key] = port
-                            nsdPort = port
-                        }
+                        if (canConnectLoopback(port)) acceptPort(key, port)
                     }.start()
                 }
             })
         } catch (t: Throwable) {
             resolvingServices.remove(key)
             Log.w(TAG, "resolve mDNS gagal", t)
+        }
+    }
+
+    /**
+     * Fallback terakhir: sebagian perangkat menyimpan port adbd di properti
+     * sistem. getprop dijalankan di thread terpisah dan port hanya diterima
+     * bila benar-benar listen di loopback, supaya nilai basi tidak dipakai.
+     */
+    private fun detectPortFromProp(): Int {
+        val now = SystemClock.elapsedRealtime()
+        if (now - propCheckedAt > 3_000L && !propChecking) {
+            propChecking = true
+            Thread {
+                val found = readPropPort()
+                if (found > 0) propPort = found
+                propCheckedAt = SystemClock.elapsedRealtime()
+                propChecking = false
+            }.start()
+        }
+        return propPort
+    }
+
+    private fun readPropPort(): Int {
+        val keys = listOf(
+            "service.adb.tcp.port",
+            "persist.adb.tcp.port",
+            "vendor.adb.tcp.port",
+        )
+        for (key in keys) {
+            val process = try {
+                ProcessBuilder("getprop", key).redirectErrorStream(true).start()
+            } catch (_: Throwable) {
+                continue
+            }
+            try {
+                val output = process.inputStream.bufferedReader().readText().trim()
+                process.waitFor()
+                val port = output.toIntOrNull() ?: 0
+                if (port in 1..65535 && canConnectLoopback(port)) return port
+            } catch (_: Throwable) {
+            } finally {
+                try {
+                    process.destroy()
+                } catch (_: Throwable) {}
+            }
+        }
+        return 0
+    }
+
+    private fun canConnectLoopback(port: Int): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 600)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun acceptPort(key: String, port: Int) {
+        resolvedPorts[key] = port
+        nsdPort = port
+    }
+
+    private fun isLocalHost(host: InetAddress?): Boolean {
+        if (host == null) return false
+        if (host.isLoopbackAddress || host.isAnyLocalAddress) return true
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            val hostText = host.hostAddress ?: return false
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp) continue
+                val addresses = iface.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val addr = addresses.nextElement()
+                    if (addr == host || addr.hostAddress == hostText) return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -241,6 +343,39 @@ class MainActivity : FlutterActivity() {
             } catch (_: Throwable) {}
         }
         return false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyKeepScreenOn(wirelessKeepAliveRequested)
+    }
+
+    private fun setWirelessKeepAlive(enabled: Boolean): Boolean {
+        wirelessKeepAliveRequested = enabled
+        runOnUiThread { applyKeepScreenOn(enabled) }
+        return try {
+            val intent = Intent(this, WirelessDebuggingKeepAliveService::class.java).apply {
+                action = WirelessDebuggingKeepAliveService.ACTION_START
+            }
+            if (enabled) {
+                requestNotificationPermission()
+                ContextCompat.startForegroundService(this, intent)
+            } else if (WirelessDebuggingKeepAliveService.isRunning) {
+                stopService(Intent(this, WirelessDebuggingKeepAliveService::class.java))
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Gagal mengatur keep-alive Wireless Debugging", t)
+            false
+        }
+    }
+
+    private fun applyKeepScreenOn(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun startBackgroundService(): Boolean {
@@ -313,6 +448,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val TAG = "DropleBackground"
+        @Volatile private var wirelessKeepAliveRequested = false
         private const val NOTIFICATION_PERMISSION_REQUEST = 7102
     }
 }

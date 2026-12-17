@@ -121,6 +121,7 @@ pub struct AdbTunnelStatus {
     pub target_enabled: bool,
     pub target_port: u16,
     pub tunnel_active: bool,
+    pub incoming_active: bool,
     pub local_port: u16,
     pub peer_id: Option<String>,
     pub remote_port: u16,
@@ -140,6 +141,7 @@ pub struct SharedState {
     pub adb_target_enabled: bool,
     pub adb_target_port: u16,
     pub adb_tunnel_active: bool,
+    pub adb_tunnel_incoming_active: bool,
     pub adb_tunnel_local_port: u16,
     pub adb_tunnel_peer_id: Option<String>,
     pub adb_tunnel_remote_port: u16,
@@ -229,6 +231,7 @@ enum NetworkCommand {
         seq: u64,
     },
     Shutdown,
+    ShutdownQuiet,
 }
 
 #[derive(NetworkBehaviour)]
@@ -382,6 +385,7 @@ pub struct NodeHandle {
     local_peer_id: String,
     cmd_tx: async_channel::Sender<NetworkCommand>,
     shared: Arc<Mutex<SharedState>>,
+    done_rx: std::sync::mpsc::Receiver<()>,
 }
 
 impl NodeHandle {
@@ -565,6 +569,7 @@ impl NodeHandle {
                 s.adb_target_port
             },
             tunnel_active: s.adb_tunnel_active,
+            incoming_active: s.adb_tunnel_incoming_active,
             local_port: s.adb_tunnel_local_port,
             peer_id: s.adb_tunnel_peer_id,
             remote_port: if s.adb_tunnel_remote_port == 0 {
@@ -577,6 +582,14 @@ impl NodeHandle {
 
     pub fn stop(self) {
         let _ = self.cmd_tx.send_blocking(NetworkCommand::Shutdown);
+        // Tunggu thread P2P selesai mengirim pemberitahuan putus ke peer
+        // sebelum proses ditutup, agar perangkat lain langsung offline.
+        let _ = self.done_rx.recv_timeout(Duration::from_secs(3));
+    }
+
+    pub fn stop_quiet(self) {
+        let _ = self.cmd_tx.send_blocking(NetworkCommand::ShutdownQuiet);
+        let _ = self.done_rx.recv_timeout(Duration::from_secs(3));
     }
 }
 
@@ -595,6 +608,7 @@ pub fn spawn(keypair: Keypair, db_path: Option<String>, device_name: String) -> 
     }));
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let shared_thread = Arc::clone(&shared);
     let cmd_tx_for_run = cmd_tx.clone();
 
@@ -620,6 +634,7 @@ pub fn spawn(keypair: Keypair, db_path: Option<String>, device_name: String) -> 
                     let _ = ready_tx.send(Err(DropleError::Network(e.to_string())));
                 }
             }
+            let _ = done_tx.send(());
         })
         .map_err(|e| DropleError::Network(format!("gagal spawn thread P2P: {e}")))?;
 
@@ -628,6 +643,7 @@ pub fn spawn(keypair: Keypair, db_path: Option<String>, device_name: String) -> 
             local_peer_id,
             cmd_tx,
             shared,
+            done_rx,
         }),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(DropleError::Network(
@@ -734,6 +750,12 @@ async fn run(
     loop {
         tokio::select! {
             _ = watchdog.tick() => {
+                let incoming_tunnel_active = !wire.tunnels.is_empty();
+                if let Ok(mut state) = shared.lock() {
+                    if state.adb_tunnel_incoming_active != incoming_tunnel_active {
+                        state.adb_tunnel_incoming_active = incoming_tunnel_active;
+                    }
+                }
                 file_watchdog(&mut swarm, &mut wire, &db_conn, &shared);
                 pairing_watchdog(&mut swarm, &mut wire, &shared);
                 reconnect_watchdog(&mut swarm, &mut wire, &shared, relay_addr.as_ref());
@@ -816,6 +838,17 @@ async fn run(
                                 }
                             } else {
                                 wire.manually_disconnected.remove(&peer);
+                                // Pairing bisa dimulai dari kode/QR tanpa
+                                // discovery lebih dulu; pastikan entry peer ada
+                                // agar status connecting terlihat di UI.
+                                let addr_list: Vec<Multiaddr> = addrs
+                                    .iter()
+                                    .filter_map(|a| a.parse::<Multiaddr>().ok())
+                                    .collect();
+                                upsert_peer(
+                                    &shared, &db_conn, &peer, None, &addr_list, None, None, None,
+                                    None,
+                                );
                                 if let Ok(mut state) = shared.lock() {
                                     state.rejected_peers.remove(&peer_id);
                                     if let Some(entry) = state.peers.get_mut(&peer_id) {
@@ -880,6 +913,10 @@ async fn run(
                             if let Ok(mut state) = shared.lock() {
                                 state.pending_approvals.remove(&peer_id);
                                 state.rejected_peers.insert(peer_id.clone());
+                                if let Some(entry) = state.peers.get_mut(&peer_id) {
+                                    entry.connecting = false;
+                                    entry.paired = false;
+                                }
                             }
                             if let Some(channel) = wire.pairing_inbound.remove(&peer_id) {
                                 let _ = swarm.behaviour_mut().wire.send_response(
@@ -887,34 +924,39 @@ async fn run(
                                     WireMessage::PairingResult { accepted: false },
                                 );
                             }
-                        } else {
+                        } else if let Some(channel) = wire.pairing_inbound.remove(&peer_id) {
                             if let Ok(mut state) = shared.lock() {
                                 state.pending_approvals.remove(&peer_id);
                                 state.rejected_peers.remove(&peer_id);
+                                if let Some(entry) = state.peers.get_mut(&peer_id) {
+                                    entry.connecting = false;
+                                    entry.paired = true;
+                                }
                             }
-                            if let Some(channel) = wire.pairing_inbound.remove(&peer_id) {
-                                if let Ok(mut state) = shared.lock() {
-                                    if let Some(entry) = state.peers.get_mut(&peer_id) {
-                                        entry.connecting = false;
-                                        entry.paired = true;
-                                    }
+                            let _ = swarm.behaviour_mut().wire.send_response(
+                                channel,
+                                WireMessage::PairingResult { accepted: true },
+                            );
+                            if let Ok(peer) = peer_id.parse::<PeerId>() {
+                                let (enabled, port) = shared
+                                    .lock()
+                                    .map(|s| (s.adb_target_enabled, s.adb_target_port))
+                                    .unwrap_or((false, 5555));
+                                if enabled {
+                                    swarm.behaviour_mut().wire.send_request(
+                                        &peer,
+                                        WireMessage::AdbTargetInfo { enabled, port },
+                                    );
                                 }
-                                let _ = swarm.behaviour_mut().wire.send_response(
-                                    channel,
-                                    WireMessage::PairingResult { accepted: true },
-                                );
-                                if let Ok(peer) = peer_id.parse::<PeerId>() {
-                                    let (enabled, port) = shared
-                                        .lock()
-                                        .map(|s| (s.adb_target_enabled, s.adb_target_port))
-                                        .unwrap_or((false, 5555));
-                                    if enabled {
-                                        swarm.behaviour_mut().wire.send_request(
-                                            &peer,
-                                            WireMessage::AdbTargetInfo { enabled, port },
-                                        );
-                                    }
-                                }
+                            }
+                        } else if let Ok(mut state) = shared.lock() {
+                            // Kanal permintaan sudah hilang (koneksi putus
+                            // sebelum pengguna menekan terima). Jangan biarkan
+                            // target mengaku paired.
+                            state.pending_approvals.remove(&peer_id);
+                            if let Some(entry) = state.peers.get_mut(&peer_id) {
+                                entry.connecting = false;
+                                entry.paired = false;
                             }
                         }
                     }
@@ -960,7 +1002,9 @@ async fn run(
                     }
                     Ok(NetworkCommand::DiscoveredName { peer_id, name }) => {
                         if let Ok(peer) = peer_id.parse::<PeerId>() {
-                            if peer != *swarm.local_peer_id() {
+                            if peer != *swarm.local_peer_id()
+                                && !wire.manually_disconnected.contains(&peer)
+                            {
                                 upsert_peer(
                                     &shared,
                                     &db_conn,
@@ -1173,7 +1217,19 @@ async fn run(
                             );
                         }
                     }
-                    Ok(NetworkCommand::Shutdown) | Err(_) => break,
+                    Ok(NetworkCommand::Shutdown) => {
+                        graceful_shutdown(
+                            &mut swarm,
+                            &mut wire,
+                            &shared,
+                            &db_conn,
+                            &mut relay_addr,
+                            &cmd_tx,
+                        )
+                        .await;
+                        break;
+                    }
+                    Ok(NetworkCommand::ShutdownQuiet) | Err(_) => break,
                 }
             }
         }
@@ -1588,7 +1644,17 @@ fn handle_swarm_event(
                 let id = peer_id.to_string();
                 wire.pairing_inbound.remove(&id);
                 if let Ok(mut state) = shared.lock() {
-                    state.pending_approvals.remove(&id);
+                    let was_pending = state.pending_approvals.remove(&id).is_some();
+                    // Permintaan masuk yang batal karena koneksi putus tidak
+                    // boleh meninggalkan status connecting menggantung.
+                    if was_pending {
+                        if let Some(entry) = state.peers.get_mut(&id) {
+                            if !entry.paired {
+                                entry.connecting = false;
+                                entry.paired = false;
+                            }
+                        }
+                    }
                 }
                 let manually_disconnected = wire.manually_disconnected.contains(&peer_id);
                 let wants_reconnect = !manually_disconnected
@@ -1661,6 +1727,9 @@ fn handle_swarm_event(
                     if peer_id == *swarm.local_peer_id() {
                         continue;
                     }
+                    if wire.manually_disconnected.contains(&peer_id) {
+                        continue;
+                    }
                     upsert_peer(
                         shared,
                         db_conn,
@@ -1694,6 +1763,9 @@ fn handle_swarm_event(
             }
             mdns::Event::Expired(list) => {
                 for (peer_id, _) in list {
+                    // Iklan peer sudah kedaluwarsa; izinkan penemuan ulang
+                    // saat aplikasi peer tersebut dibuka kembali.
+                    wire.manually_disconnected.remove(&peer_id);
                     if !swarm.is_connected(&peer_id) {
                         set_connected(shared, db_conn, &peer_id, false);
                         let id = peer_id.to_string();
@@ -1708,6 +1780,9 @@ fn handle_swarm_event(
         },
         SwarmEvent::Behaviour(DropleBehaviourEvent::Identify(event)) => {
             if let identify::Event::Received { peer_id, info, .. } = event {
+                if wire.manually_disconnected.contains(&peer_id) {
+                    return;
+                }
                 let raw = info.agent_version;
                 if !raw.starts_with("Drople|") {
                     // Peer libp2p lain (bukan Drople): jangan tampilkan/simpan.
@@ -2543,12 +2618,32 @@ fn handle_wire_event(
                             .send_response(channel, WireMessage::PairingResult { accepted: false });
                         return;
                     }
+                    let already_paired = shared
+                        .lock()
+                        .map(|state| {
+                            state
+                                .peers
+                                .get(&id)
+                                .map(|entry| entry.paired && entry.connected)
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if already_paired {
+                        let _ = swarm.behaviour_mut().wire.send_response(
+                            channel,
+                            WireMessage::PairingResult { accepted: true },
+                        );
+                        return;
+                    }
                     if let Ok(mut state) = shared.lock() {
                         state.pending_approvals.insert(id.clone(), id.clone());
                         state.rejected_peers.remove(&id);
                         if let Some(entry) = state.peers.get_mut(&id) {
-                            entry.connecting = true;
-                            entry.paired = false;
+                            // Sisi target hanya menunggu persetujuan pengguna.
+                            // `connecting` adalah status sisi inisiatif; jika
+                            // diset di sini, kartu peer target menampilkan
+                            // "Batal menghubungkan" alih-alih dialog terima/tolak.
+                            entry.connecting = false;
                         }
                     }
                     wire.pairing_inbound.insert(id, channel);
@@ -2623,6 +2718,52 @@ fn handle_wire_event(
             // belum tentu memicu ConnectionClosed lebih dulu.
             if !swarm.is_connected(&peer) {
                 set_connected(shared, db_conn, &peer, false);
+            }
+            if let Some(paired_peer) = wire.pairing_requests.remove(&request_id) {
+                let newer_request_in_flight = wire
+                    .pairing_requests
+                    .values()
+                    .any(|active| *active == paired_peer);
+                if !newer_request_in_flight {
+                    let id = paired_peer.to_string();
+                    let already_paired = shared
+                        .lock()
+                        .map(|state| {
+                            state
+                                .peers
+                                .get(&id)
+                                .map(|entry| entry.paired)
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if already_paired {
+                        wire.pairing_started.remove(&paired_peer);
+                        wire.pairing_outbound.remove(&paired_peer);
+                        wire.dialing.remove(&paired_peer);
+                        wire.reconnects.remove(&paired_peer);
+                    } else if swarm.is_connected(&paired_peer) {
+                        // Koneksi masih ada (mis. salah satu koneksi ganda
+                        // tertutup); kirim ulang permintaan pada koneksi lain
+                        // tanpa mengulang batas waktu total.
+                        send_pairing_request(swarm, wire, paired_peer);
+                    } else {
+                        wire.pairing_started.remove(&paired_peer);
+                        wire.pairing_outbound.remove(&paired_peer);
+                        wire.dialing.remove(&paired_peer);
+                        wire.reconnects.remove(&paired_peer);
+                        if let Ok(mut state) = shared.lock() {
+                            if let Some(entry) = state.peers.get_mut(&id) {
+                                entry.connecting = false;
+                                entry.paired = false;
+                            }
+                            state.pairing_notifications.push((id, false));
+                        }
+                        // Tutup koneksi agar sisi target juga membersihkan
+                        // permintaan yang belum dijawab dan dialognya hilang.
+                        let _ = swarm.disconnect_peer_id(paired_peer);
+                    }
+                }
+                return;
             }
             if let Some(pending) = wire.pending_disconnects.remove(&request_id) {
                 let _ = swarm.disconnect_peer_id(pending.peer);
@@ -3116,6 +3257,44 @@ fn request_peer_disconnect(
     );
 }
 
+/// Saat aplikasi ditutup, beri tahu semua peer yang sedang terhubung agar
+/// mereka langsung memutus sesi dan menghapus perangkat ini dari daftar.
+/// Tunggu singkat sampai balasan ACK/transport selesai sebelum swarm dibuang.
+async fn graceful_shutdown(
+    swarm: &mut Swarm<DropleBehaviour>,
+    wire: &mut WireState,
+    shared: &Arc<Mutex<SharedState>>,
+    db_conn: &Option<Connection>,
+    relay_addr: &mut Option<Multiaddr>,
+    cmd_tx: &async_channel::Sender<NetworkCommand>,
+) {
+    let peers: Vec<PeerId> = shared
+        .lock()
+        .map(|state| {
+            state
+                .peers
+                .iter()
+                .filter(|(_, entry)| entry.connected)
+                .filter_map(|(id, _)| id.parse::<PeerId>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    for peer in peers {
+        request_peer_disconnect(swarm, wire, peer);
+    }
+    let deadline = Instant::now() + Duration::from_millis(700);
+    while !wire.pending_disconnects.is_empty() {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let step = (deadline - now).min(Duration::from_millis(50));
+        if let Ok(event) = tokio::time::timeout(step, swarm.select_next_some()).await {
+            handle_swarm_event(event, shared, db_conn, relay_addr, swarm, wire, cmd_tx);
+        }
+    }
+}
+
 fn disconnect_watchdog(swarm: &mut Swarm<DropleBehaviour>, wire: &mut WireState) {
     let now = Instant::now();
     let expired: Vec<request_response::OutboundRequestId> = wire
@@ -3148,11 +3327,9 @@ fn handle_remote_disconnect(
     set_connected(shared, db_conn, peer, false);
     if let Ok(mut state) = shared.lock() {
         state.pending_approvals.remove(&id);
-        if let Some(entry) = state.peers.get_mut(&id) {
-            entry.connected = false;
-            entry.connecting = false;
-            entry.paired = false;
-        }
+        // Peer mengirim pemberitahuan putus (mis. aplikasi ditutup), jadi
+        // hapus dari daftar agar tidak lagi terdeteksi sampai muncul kembali.
+        state.peers.remove(&id);
     }
     fail_peer_transfers(wire, db_conn, peer);
     stop_tunnel_for_peer(swarm, shared, wire, peer);
@@ -3951,6 +4128,136 @@ mod tests {
 
         node_a.stop_adb_tunnel();
         node_b.stop();
+        node_a.stop();
+    }
+
+    #[test]
+    fn incoming_pairing_menunggu_persetujuan_tanpa_connecting() {
+        let node_a = spawn(Keypair::generate_ed25519(), None, "Desktop".into()).expect("spawn A");
+        let node_b = spawn(Keypair::generate_ed25519(), None, "Android".into()).expect("spawn B");
+        node_a.wait_listen_addr(Duration::from_secs(3));
+        node_b.wait_listen_addr(Duration::from_secs(3));
+
+        let peer_a = node_a.local_peer_id().to_string();
+        let peer_b = node_b.local_peer_id().to_string();
+        let addrs_b = node_b.snapshot().listen_addrs;
+        node_a.request_pairing(&peer_b, &addrs_b);
+
+        let started = std::time::Instant::now();
+        let mut received = false;
+        while started.elapsed() < Duration::from_secs(8) {
+            if node_b.snapshot().pending_approvals.contains_key(&peer_a) {
+                received = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(received, "target harus menerima permintaan persetujuan");
+
+        let snapshot_b = node_b.snapshot();
+        let target_entry = snapshot_b
+            .peers
+            .get(&peer_a)
+            .expect("entry peer A di target");
+        assert!(
+            !target_entry.connecting,
+            "target tidak boleh berstatus connecting saat menunggu persetujuan"
+        );
+        let initiator_entry = node_a
+            .snapshot()
+            .peers
+            .get(&peer_b)
+            .cloned()
+            .expect("entry peer B di inisiator");
+        assert!(
+            initiator_entry.connecting,
+            "inisiator tetap berstatus connecting sampai dijawab"
+        );
+
+        node_a.disconnect_peer(&peer_b);
+        let started = std::time::Instant::now();
+        let mut cleared = false;
+        while started.elapsed() < Duration::from_secs(8) {
+            let snapshot_b = node_b.snapshot();
+            let pending_gone = !snapshot_b.pending_approvals.contains_key(&peer_a);
+            let state_clean = snapshot_b
+                .peers
+                .get(&peer_a)
+                .map(|entry| !entry.connecting && !entry.paired)
+                .unwrap_or(true);
+            if pending_gone && state_clean {
+                cleared = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            cleared,
+            "pembatalan harus membersihkan pending approval dan status connecting target"
+        );
+
+        node_b.stop();
+        node_a.stop();
+    }
+
+    #[test]
+    fn graceful_stop_menghapus_peer_di_perangkat_lain() {
+        let node_a = spawn(Keypair::generate_ed25519(), None, "Desktop".into()).expect("spawn A");
+        let node_b = spawn(Keypair::generate_ed25519(), None, "Android".into()).expect("spawn B");
+        node_a.wait_listen_addr(Duration::from_secs(3));
+        node_b.wait_listen_addr(Duration::from_secs(3));
+
+        let peer_a = node_a.local_peer_id().to_string();
+        let peer_b = node_b.local_peer_id().to_string();
+        let addrs_b = node_b.snapshot().listen_addrs;
+        node_a.request_pairing(&peer_b, &addrs_b);
+
+        let started = std::time::Instant::now();
+        let mut paired = false;
+        while started.elapsed() < Duration::from_secs(8) {
+            if node_b.snapshot().pending_approvals.contains_key(&peer_a) {
+                node_b.approve_peer(&peer_a);
+            }
+            let both_paired = node_a
+                .snapshot()
+                .peers
+                .get(&peer_b)
+                .map(|p| p.paired && p.connected)
+                .unwrap_or(false)
+                && node_b
+                    .snapshot()
+                    .peers
+                    .get(&peer_a)
+                    .map(|p| p.paired && p.connected)
+                    .unwrap_or(false);
+            if both_paired {
+                paired = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(paired, "kedua node harus terhubung sebelum shutdown");
+
+        let stop_started = std::time::Instant::now();
+        node_b.stop();
+        assert!(
+            stop_started.elapsed() < Duration::from_secs(3),
+            "stop harus selesai dalam batas waktu wajar"
+        );
+
+        let started = std::time::Instant::now();
+        let mut removed = false;
+        while started.elapsed() < Duration::from_secs(4) {
+            if !node_a.snapshot().peers.contains_key(&peer_b) {
+                removed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            removed,
+            "peer yang menutup aplikasi harus langsung hilang dari daftar perangkat lain"
+        );
         node_a.stop();
     }
 

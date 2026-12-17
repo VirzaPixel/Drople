@@ -565,6 +565,7 @@ class L10n {
       'Biarkan kosong untuk mendeteksi port otomatis dari HP.',
       'Leave empty to auto-detect the port from the phone.',
     ),
+    'adb.portInvalid': ('Port tidak valid', 'Invalid port'),
     'adb.detectedPort': (
       'Port Wireless Debugging terdeteksi: {port}',
       'Wireless Debugging port detected: {port}',

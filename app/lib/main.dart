@@ -5,10 +5,25 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'l10n/app_language.dart';
 import 'screens/home_shell.dart';
+import 'services/drople_network.dart';
 import 'theme/app_theme.dart';
+
+const MethodChannel _lifecycleChannel = MethodChannel(
+  'com.drople.drople/lifecycle',
+);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  _lifecycleChannel.setMethodCallHandler((call) async {
+    if (call.method == 'closing') {
+      try {
+        await DropleNetwork.shared.stop(notifyPeers: true);
+      } catch (e) {
+        debugPrint('Gagal menghentikan jaringan saat aplikasi ditutup: $e');
+      }
+    }
+    return null;
+  });
   FlutterError.onError = (details) {
     FlutterError.presentError(details);
     debugPrint('FlutterError: ${details.exceptionAsString()}');

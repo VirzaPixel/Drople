@@ -65,9 +65,13 @@ class DropleNetwork {
     );
   }
 
-  Future<void> stop() async {
+  Future<void> stop({bool notifyPeers = false}) async {
     if (!_started) return;
-    _bindings.networkStop();
+    if (notifyPeers) {
+      _bindings.networkStopGraceful();
+    } else {
+      _bindings.networkStop();
+    }
     _started = false;
     await DropleBackgroundService.stop();
   }
@@ -290,6 +294,7 @@ class AdbTunnelStatus {
     required this.targetEnabled,
     required this.targetPort,
     required this.tunnelActive,
+    required this.incomingActive,
     required this.localPort,
     this.peerId,
     required this.remotePort,
@@ -298,6 +303,7 @@ class AdbTunnelStatus {
   final bool targetEnabled;
   final int targetPort;
   final bool tunnelActive;
+  final bool incomingActive;
   final int localPort;
   final String? peerId;
   final int remotePort;
@@ -307,6 +313,7 @@ class AdbTunnelStatus {
       targetEnabled: json['target_enabled'] as bool? ?? false,
       targetPort: (json['target_port'] as num?)?.toInt() ?? 5555,
       tunnelActive: json['tunnel_active'] as bool? ?? false,
+      incomingActive: json['incoming_active'] as bool? ?? false,
       localPort: (json['local_port'] as num?)?.toInt() ?? 0,
       peerId: json['peer_id'] as String?,
       remotePort: (json['remote_port'] as num?)?.toInt() ?? 5555,
