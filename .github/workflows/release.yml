@@ -241,3 +241,4 @@ jobs:
             artifacts/Drople_${{ needs.prepare.outputs.version }}_amd64.deb
             artifacts/Drople-windows-x64.zip
             artifacts/Drople_${{ needs.prepare.outputs.version }}_windows-x64-setup.exe
+            
