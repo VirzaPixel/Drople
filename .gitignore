@@ -8,7 +8,7 @@
 .env
 
 .codebase-memory
-/docs
+/documentation
 
 all_sessions_summary.txt
 opencode-sessions-backup.tar.gz
