@@ -14,3 +14,7 @@ all_sessions_summary.txt
 opencode-sessions-backup.tar.gz
 
 session_e6de_full.txt
+
+docs/node_modules/
+docs/dist/
+docs/.vite/
