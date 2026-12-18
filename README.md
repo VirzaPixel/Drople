@@ -22,9 +22,6 @@ Drople adalah aplikasi pengelola catatan dan transfer file multi-platform (Andro
 - **End-to-End Encryption (E2EE):**
   - Komunikasi P2P dienkripsi via Noise Protocol (libp2p).
   - Snapshot backup dienkripsi di perangkat menggunakan **XChaCha20-Poly1305** dan kunci turunan **Argon2id** dari 12 kata mnemonic recovery key.
-- **Zero-Knowledge Cloud Backup:** Unggah snapshot biner (`DRPL1`) langsung ke `appDataFolder` tersembunyi di akun Google Drive pribadi pengguna. Google tidak dapat membaca isi catatan.
-- **Login Google Drive Langsung:** OAuth 2.0 lewat browser sistem dengan loopback + PKCE; kredensial OAuth client cukup diatur sekali dari aplikasi.
-
 ---
 
 ## Struktur Repositori
