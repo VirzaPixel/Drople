@@ -10,6 +10,7 @@ export default function DropleWordmark() {
   const baseRef = useRef(null);
   const glowRef = useRef(null);
   const scrambleRef = useRef(null);
+  const touchTimerRef = useRef(0);
 
   useEffect(() => {
     const stack = stackRef.current;
@@ -123,6 +124,7 @@ export default function DropleWordmark() {
     return () => {
       stop();
       observer?.disconnect();
+      window.clearTimeout(touchTimerRef.current);
       scrambleRef.current = null;
       writeText(WORD);
     };
@@ -151,6 +153,17 @@ export default function DropleWordmark() {
 
   function handlePointerDown(event) {
     if (event.pointerType !== 'touch') return;
+    const stack = stackRef.current;
+    if (stack) {
+      const rect = stack.getBoundingClientRect();
+      stack.style.setProperty('--spot-x', `${event.clientX - rect.left}px`);
+      stack.style.setProperty('--spot-y', `${event.clientY - rect.top}px`);
+      stack.classList.add('is-hovered');
+      window.clearTimeout(touchTimerRef.current);
+      touchTimerRef.current = window.setTimeout(() => {
+        stack.classList.remove('is-hovered');
+      }, 700);
+    }
     scrambleRef.current?.({ duration: 540 });
   }
 

@@ -180,6 +180,9 @@ export const TRANSLATIONS = {
     },
     about: {
       title: 'About Drople',
+      runPrefix: 'press ',
+      runKey: 'enter ↵',
+      runAria: 'Run command',
       lead: 'Drople is an offline-first, multi-platform note manager and file transfer app. Notes stay local and independent on each device, while files move directly between devices without a central cloud server.',
       features: [
         'Local notes per device with SQLite WAL and automatic migrations.',
@@ -366,6 +369,9 @@ export const TRANSLATIONS = {
     },
     about: {
       title: 'Tentang Drople',
+      runPrefix: 'tekan ',
+      runKey: 'enter ↵',
+      runAria: 'Jalankan perintah',
       lead: 'Drople adalah aplikasi pengelola catatan dan transfer berkas multi-platform berbasis offline-first. Catatan tersimpan lokal dan mandiri di tiap perangkat, sementara transfer berkas berjalan langsung antar-perangkat tanpa server cloud terpusat.',
       features: [
         'Catatan lokal per perangkat dengan SQLite WAL dan migrasi otomatis.',

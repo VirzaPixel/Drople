@@ -1093,6 +1093,7 @@ button {
   min-height: 0;
   padding: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background-color: var(--app-bg);
   scrollbar-width: thin;
   scrollbar-color: var(--app-high) transparent;
@@ -3054,17 +3055,29 @@ button {
 
 .about-term-enter-hint {
   flex: none;
+  min-height: 28px;
   margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: #71717A;
+  font-family: inherit;
   font-size: 0.58rem;
   line-height: 1.3;
   letter-spacing: 0.05em;
   white-space: nowrap;
+  cursor: pointer;
   transition: color 180ms ease;
 }
 
+.about-term-enter-hint:hover,
 .about-term-input-row:focus-within .about-term-enter-hint {
   color: var(--ink-muted);
+}
+
+.about-term-enter-hint:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .about-term-block.is-pending {
@@ -3281,6 +3294,49 @@ button {
   }
 }
 
+@media (hover: none) {
+  .site-nav a:active {
+    color: var(--ink);
+    background-color: var(--surface);
+  }
+
+  .btn-primary:active {
+    background-color: #FFFFFF;
+  }
+
+  .btn-secondary:active {
+    background-color: var(--surface-alt);
+    border-color: var(--border-strong);
+  }
+
+  .platform-tab:active {
+    border-color: var(--ink);
+  }
+
+  .term-download:active {
+    background-color: var(--term-ink);
+    color: #09090B;
+  }
+
+  .filter-btn:active {
+    color: var(--ink);
+    background-color: var(--surface-alt);
+  }
+
+  .phone-tab-item:active .phone-tab-icon {
+    background-color: rgba(125, 211, 252, 0.16);
+  }
+
+  .pa-btn:active,
+  .pa-icon-btn:active,
+  .pa-appbar-back:active,
+  .pa-note-icon:active,
+  .pa-refresh-btn:active,
+  .pa-copy-btn:active {
+    opacity: 0.72;
+  }
+}
+
 .wordmark-stack.is-hovered .wordmark-text {
   color: rgba(244, 244, 245, 0.22);
 }
@@ -3293,6 +3349,8 @@ button {
 @media (max-width: 860px) {
   .hero,
   .section {
+    justify-content: flex-start;
+    min-height: 0;
     padding: 48px 0;
   }
 
@@ -3306,6 +3364,10 @@ button {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .hero-grid {
+    gap: 28px;
+  }
+
   .preview-stage {
     gap: 20px;
   }
@@ -3316,6 +3378,11 @@ button {
 
   .phone-screen {
     height: clamp(430px, calc(100svh - var(--header-h) - 140px), 560px);
+  }
+
+  .phone-screen.is-subpage .phone-content {
+    min-height: 0;
+    max-height: none;
   }
 
   .scan-panel {
@@ -3360,16 +3427,16 @@ button {
 
 @media (max-width: 560px) {
   :root {
-    --header-h: 121px;
+    --header-h: 107px;
   }
 
   .hero,
   .section {
-    padding: 40px 0;
+    padding: 36px 0;
   }
 
   .preview-section {
-    padding: 36px 0;
+    padding: 32px 0;
   }
 
   .header-inner {
@@ -3504,6 +3571,75 @@ button {
     gap: 1ch;
   }
 
+  .preview-stage {
+    gap: 16px;
+  }
+
+  .preview-section .section-head {
+    margin-bottom: 14px;
+  }
+
+  .section-head {
+    margin-bottom: 18px;
+  }
+
+  .about-head {
+    margin-bottom: 16px;
+  }
+
+  .phone-mockup {
+    width: clamp(244px, 72vw, 286px);
+  }
+
+  .phone-screen {
+    height: clamp(420px, calc(100svh - var(--header-h) - 228px), 500px);
+  }
+
+  .scan-radar {
+    max-width: 300px;
+  }
+
+  .about-term-input-row {
+    min-height: 44px;
+  }
+
+  .about-term-input {
+    padding: 8px 0;
+    font-size: 16px;
+    line-height: 1.35;
+  }
+
+  .about-term-enter-hint {
+    min-height: 44px;
+    padding-left: 6px;
+    font-size: 0.6rem;
+  }
+
+  .about-term-enter-prefix {
+    display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .about-term-body {
+    padding-inline: 12px;
+  }
+
+  .about-term-input-row {
+    gap: 0.5ch;
+  }
+
+  .about-term-enter-hint {
+    min-width: 32px;
+    padding-left: 2px;
+    font-size: 0;
+    text-align: right;
+  }
+
+  .about-term-enter-hint::after {
+    content: '↵';
+    font-size: 0.72rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

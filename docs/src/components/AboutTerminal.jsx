@@ -48,6 +48,8 @@ const COMMANDS = [
 
 export default function AboutTerminal({ t }) {
   const [step, setStep] = useState(0);
+  const [draft, setDraft] = useState(COMMANDS[0].command);
+  const [executed, setExecuted] = useState([]);
   const activeRef = useRef(null);
   const shouldFocusNext = useRef(false);
   const isComplete = step >= COMMANDS.length;
@@ -59,16 +61,22 @@ export default function AboutTerminal({ t }) {
     const input = activeRef.current;
     if (!input) return;
     input.focus({ preventScroll: true });
-    input.setSelectionRange(input.value.length, input.value.length);
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
   }, [step]);
 
   const runNext = () => {
-    if (step >= COMMANDS.length) return;
-    shouldFocusNext.current = true;
-    setStep((current) => Math.min(current + 1, COMMANDS.length));
+    if (isComplete) return;
+    const current = COMMANDS[step];
+    const next = step + 1;
+    shouldFocusNext.current = next < COMMANDS.length;
+    setExecuted((previous) => [...previous, draft.trim() || current.command]);
+    setDraft(COMMANDS[next]?.command ?? '');
+    setStep(next);
   };
 
   const handleInputKeyDown = (event) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key !== 'Enter' || event.repeat) return;
     event.preventDefault();
     runNext();
@@ -112,9 +120,10 @@ export default function AboutTerminal({ t }) {
                     ref={activeRef}
                     className="about-term-input"
                     type="text"
-                    value={command}
-                    readOnly
-                    inputMode="none"
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    inputMode="text"
+                    enterKeyHint="go"
                     autoComplete="off"
                     autoCapitalize="off"
                     autoCorrect="off"
@@ -123,16 +132,22 @@ export default function AboutTerminal({ t }) {
                     aria-keyshortcuts="Enter"
                     onKeyDown={handleInputKeyDown}
                   />
-                  <span className="about-term-enter-hint" aria-hidden="true">
-                    press enter ↵
-                  </span>
+                  <button
+                    type="button"
+                    className="about-term-enter-hint"
+                    onClick={runNext}
+                    aria-label={t.about.runAria}
+                  >
+                    <span className="about-term-enter-prefix">{t.about.runPrefix}</span>
+                    {t.about.runKey}
+                  </button>
                 </div>
               ) : (
                 <p className="about-term-cmd" aria-hidden={!isDone}>
                   <span className="about-term-prompt" aria-hidden="true">
                     $
                   </span>
-                  <span>{command}</span>
+                  <span>{isDone ? (executed[index] ?? command) : command}</span>
                 </p>
               )}
 
