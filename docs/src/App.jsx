@@ -365,7 +365,11 @@ function ScrambleArt({ text, className, duration = 780, delay = 0 }) {
     const node = ref.current;
     if (!node) return undefined;
 
+    const isAndroid =
+      typeof document !== 'undefined' &&
+      document.documentElement.classList.contains('is-android');
     const reduceMotion =
+      !isAndroid &&
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -679,7 +683,11 @@ export default function App() {
     clearTimeout(langOutTimerRef.current);
     clearTimeout(langInTimerRef.current);
 
+    const isAndroid =
+      typeof document !== 'undefined' &&
+      document.documentElement.classList.contains('is-android');
     const reduceMotion =
+      !isAndroid &&
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;

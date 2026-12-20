@@ -48,8 +48,6 @@ const COMMANDS = [
 
 export default function AboutTerminal({ t }) {
   const [step, setStep] = useState(0);
-  const [draft, setDraft] = useState(COMMANDS[0].command);
-  const [executed, setExecuted] = useState([]);
   const activeRef = useRef(null);
   const shouldFocusNext = useRef(false);
   const isComplete = step >= COMMANDS.length;
@@ -67,19 +65,26 @@ export default function AboutTerminal({ t }) {
 
   const runNext = () => {
     if (isComplete) return;
-    const current = COMMANDS[step];
     const next = step + 1;
     shouldFocusNext.current = next < COMMANDS.length;
-    setExecuted((previous) => [...previous, draft.trim() || current.command]);
-    setDraft(COMMANDS[next]?.command ?? '');
     setStep(next);
   };
 
   const handleInputKeyDown = (event) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key !== 'Enter' || event.repeat) return;
-    event.preventDefault();
-    runNext();
+    if (event.key === 'Enter') {
+      if (event.nativeEvent.isComposing || event.repeat) return;
+      event.preventDefault();
+      runNext();
+      return;
+    }
+
+    if (
+      event.key === 'Backspace' ||
+      event.key === 'Delete' ||
+      (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey)
+    ) {
+      event.preventDefault();
+    }
   };
 
   return (
@@ -120,8 +125,17 @@ export default function AboutTerminal({ t }) {
                     ref={activeRef}
                     className="about-term-input"
                     type="text"
-                    value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
+                    value={command}
+                    onChange={(event) => {
+                      if (event.target.value !== command) event.target.value = command;
+                    }}
+                    onInput={(event) => {
+                      if (event.target.value !== command) event.target.value = command;
+                    }}
+                    onBeforeInput={(event) => event.preventDefault()}
+                    onPaste={(event) => event.preventDefault()}
+                    onCut={(event) => event.preventDefault()}
+                    onDrop={(event) => event.preventDefault()}
                     inputMode="text"
                     enterKeyHint="go"
                     autoComplete="off"
@@ -147,7 +161,7 @@ export default function AboutTerminal({ t }) {
                   <span className="about-term-prompt" aria-hidden="true">
                     $
                   </span>
-                  <span>{isDone ? (executed[index] ?? command) : command}</span>
+                  <span>{command}</span>
                 </p>
               )}
 

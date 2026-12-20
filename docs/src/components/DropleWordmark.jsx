@@ -18,7 +18,11 @@ export default function DropleWordmark() {
     const glow = glowRef.current;
     if (!stack || !base || !glow) return undefined;
 
+    const isAndroid =
+      typeof document !== 'undefined' &&
+      document.documentElement.classList.contains('is-android');
     const reduceMotion =
+      !isAndroid &&
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;

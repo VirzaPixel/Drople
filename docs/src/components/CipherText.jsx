@@ -22,7 +22,11 @@ export default function CipherText() {
     itemIndex === 0 ? null : CYCLE_ITEMS[itemIndex - 1].prefix;
 
   useEffect(() => {
+    const isAndroid =
+      typeof document !== 'undefined' &&
+      document.documentElement.classList.contains('is-android');
     const reduced =
+      !isAndroid &&
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 

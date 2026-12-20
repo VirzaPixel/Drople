@@ -3588,11 +3588,11 @@ button {
   }
 
   .phone-mockup {
-    width: clamp(244px, 72vw, 286px);
+    width: clamp(248px, 76vw, 296px);
   }
 
   .phone-screen {
-    height: clamp(420px, calc(100svh - var(--header-h) - 228px), 500px);
+    height: clamp(410px, calc(100svh - var(--header-h) - 128px), 540px);
   }
 
   .scan-radar {
@@ -3726,5 +3726,132 @@ button {
   .falling-drop {
     transform: translateY(2px);
     opacity: 1;
+  }
+}
+
+
+html.is-android .ascii-row--tip {
+  animation: asciiTipShimmer 2.8s ease-in-out infinite;
+}
+
+html.is-android .hero-copy {
+  animation: dropleFadeUp 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html.is-android .hero-spec,
+html.is-android .stalactite-showcase {
+  animation: dropleFadeUp 520ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+html.is-android .cipher-prefix-word.is-in {
+  animation: cipher-prefix-in 420ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+html.is-android .cipher-prefix-word.is-out {
+  display: block;
+  animation: cipher-prefix-out 260ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+html.is-android .drip-zone::before {
+  animation: dripBead 2.8s ease-in-out var(--drip-delay, 0s) infinite;
+}
+
+html.is-android .drip-neck {
+  animation: dripNeck 2.8s cubic-bezier(0.45, 0, 0.25, 1) var(--drip-delay, 0s) infinite;
+}
+
+html.is-android .falling-drop {
+  animation: fallingDrop 2.8s cubic-bezier(0.42, 0, 0.72, 1) var(--drip-delay, 0s) infinite;
+  opacity: 0;
+  transform: none;
+}
+
+html.is-android .surface-ripple {
+  animation: surfaceRipple 2.8s cubic-bezier(0.22, 1, 0.36, 1) var(--drip-delay, 0s) infinite;
+}
+
+html.is-android .scan-sweep {
+  animation: scan-rotate 26s linear infinite;
+}
+
+html.is-android .scan-ping {
+  animation: scan-ping 4s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+html.is-android .scan-ping--delay {
+  animation-delay: 2s;
+}
+
+html.is-android .scan-self-badge {
+  animation: scan-breathe 3.2s ease-in-out infinite;
+}
+
+html.is-android .pa-radar-ping {
+  animation: pa-ping 4s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+html.is-android .pa-radar-ping--delay {
+  animation-delay: 2s;
+}
+
+html.is-android .term-cursor,
+html.is-android .about-term-caret {
+  animation: term-blink 1.15s steps(1, end) infinite;
+}
+
+html.is-android .about-term-reveal {
+  transition:
+    grid-template-rows 360ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 180ms ease,
+    visibility 0s linear 360ms;
+}
+
+html.is-android .about-term-reveal.is-open {
+  transition:
+    grid-template-rows 420ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    opacity 300ms ease 50ms,
+    visibility 0s linear 0s;
+}
+
+html.is-android .wordmark-text,
+html.is-android .wordmark-glow {
+  transition: color 220ms ease, opacity 240ms ease;
+}
+
+html.is-android .wordmark-stack.is-hovered .wordmark-text {
+  color: rgba(244, 244, 245, 0.22);
+}
+
+html.is-android .wordmark-glow {
+  display: block;
+  opacity: 0.9;
+  -webkit-mask-image: linear-gradient(105deg, transparent 40%, #000 50%, transparent 60%);
+  mask-image: linear-gradient(105deg, transparent 40%, #000 50%, transparent 60%);
+  -webkit-mask-size: 220% 100%;
+  mask-size: 220% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  animation: wordmarkAndroidSweep 4.8s ease-in-out infinite;
+}
+
+@keyframes wordmarkAndroidSweep {
+  0% {
+    -webkit-mask-position: 115% 0;
+    mask-position: 115% 0;
+    opacity: 0;
+  }
+  15%,
+  85% {
+    opacity: 0.95;
+  }
+  50% {
+    -webkit-mask-position: 50% 0;
+    mask-position: 50% 0;
+    opacity: 0.95;
+  }
+  100% {
+    -webkit-mask-position: -15% 0;
+    mask-position: -15% 0;
+    opacity: 0;
   }
 }
