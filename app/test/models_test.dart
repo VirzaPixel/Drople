@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:drople/models/backup_item.dart';
 import 'package:drople/models/file_transfer.dart';
 import 'package:drople/models/note.dart';
 import 'package:drople/models/peer.dart';
@@ -66,17 +65,6 @@ void main() {
       expect(transfer.percent, 0.5);
       expect(transfer.isActive, isTrue);
       expect(transfer.isSend, isTrue);
-    });
-
-    test('BackupItem size formatting and date', () {
-      final b1 = BackupItem.fromJson({
-        'id': 'drive-123',
-        'created_at': 1700000000000,
-        'size': 2048,
-        'status': 'completed',
-      });
-      expect(b1.sizeFormatted, '2.0 KB');
-      expect(b1.date.millisecondsSinceEpoch, 1700000000000);
     });
   });
 }

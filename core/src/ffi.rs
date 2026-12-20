@@ -1,6 +1,5 @@
 use std::ffi::{CStr, CString, c_char, c_int};
 
-use crate::backup;
 use crate::error::{DropleError, Result};
 use crate::{db, sync, with_conn};
 
@@ -22,14 +21,6 @@ fn write_out(out: *mut *mut c_char, value: String) -> Result<()> {
         .map_err(|_| DropleError::InvalidInput("string mengandung NUL".into()))?
         .into_raw();
     unsafe { *out = ptr }
-    Ok(())
-}
-
-fn write_bool(out: *mut c_int, value: bool) -> Result<()> {
-    if out.is_null() {
-        return Err(DropleError::InvalidInput("output pointer null".into()));
-    }
-    unsafe { *out = if value { 1 } else { 0 } }
     Ok(())
 }
 
@@ -474,160 +465,6 @@ pub extern "C" fn drople_file_reject(transfer_id: *const c_char) -> c_int {
         Err(e) => return e.code(),
     };
     run(|| crate::net::reject_file_offer(&transfer_id))
-}
-
-// ---------------------------------------------------------------------------
-// Google Drive backup
-// ---------------------------------------------------------------------------
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_set_token(
-    access_token: *const c_char,
-    refresh_token: *const c_char,
-    expires_at: i64,
-) -> c_int {
-    let access_token = match cstr_to_string(access_token) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    let refresh_token = match cstr_to_string(refresh_token) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    run(|| backup::gdrive::set_token(&access_token, &refresh_token, expires_at))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_is_connected(out_connected: *mut c_int) -> c_int {
-    run(|| {
-        let connected = backup::gdrive::is_connected()?;
-        write_bool(out_connected, connected)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_backup(out_backup_id: *mut *mut c_char) -> c_int {
-    run(|| {
-        let id = backup::backup_now()?;
-        write_out(out_backup_id, id)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_backup_list(out_json: *mut *mut c_char) -> c_int {
-    run(|| {
-        let json = backup::list_backups()?;
-        write_out(out_json, json)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_restore(backup_id: *const c_char) -> c_int {
-    let backup_id = match cstr_to_string(backup_id) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    run(|| backup::restore_backup(&backup_id))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_delete(backup_id: *const c_char) -> c_int {
-    let backup_id = match cstr_to_string(backup_id) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    run(|| backup::delete_backup(&backup_id))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_disconnect() -> c_int {
-    run(backup::disconnect)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_backup_recovery_key(out_mnemonic: *mut *mut c_char) -> c_int {
-    run(|| {
-        let key = backup::get_or_create_recovery_key()?;
-        write_out(out_mnemonic, key)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_backup_set_recovery_key(mnemonic: *const c_char) -> c_int {
-    let mnemonic = match cstr_to_string(mnemonic) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    run(|| backup::set_recovery_key(&mnemonic))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_backup_is_configured(out_configured: *mut c_int) -> c_int {
-    run(|| {
-        let configured = backup::is_configured()?;
-        write_bool(out_configured, configured)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_client_id(out_client_id: *mut *mut c_char) -> c_int {
-    run(|| {
-        let client_id = backup::gdrive::configured_client_id()?;
-        write_out(out_client_id, client_id)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_has_client_secret(out_configured: *mut c_int) -> c_int {
-    run(|| {
-        let configured = backup::gdrive::has_client_secret()?;
-        write_bool(out_configured, configured)
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_exchange_code(
-    code: *const c_char,
-    verifier: *const c_char,
-    redirect_uri: *const c_char,
-) -> c_int {
-    let code = match cstr_to_string(code) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    let verifier = match cstr_to_string(verifier) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    let redirect_uri = match cstr_to_string(redirect_uri) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    run(|| backup::gdrive::exchange_code(&code, &verifier, &redirect_uri))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn drople_gdrive_set_client(
-    client_id: *const c_char,
-    client_secret: *const c_char,
-) -> c_int {
-    let client_id = match cstr_to_string(client_id) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    let client_secret = match cstr_to_string(client_secret) {
-        Ok(v) => v,
-        Err(e) => return e.code(),
-    };
-    run(|| {
-        with_conn(|conn| {
-            db::set_setting(conn, backup::gdrive::KEY_CLIENT_ID, &client_id)?;
-            if !client_secret.trim().is_empty() {
-                db::set_setting(conn, backup::gdrive::KEY_CLIENT_SECRET, &client_secret)?;
-            }
-            Ok(())
-        })
-    })
 }
 
 // ---------------------------------------------------------------------------

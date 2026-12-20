@@ -15,7 +15,6 @@ import '../theme/app_theme.dart';
 import '../widgets/app_chrome.dart';
 import '../widgets/splash_view.dart';
 import '../widgets/ui.dart';
-import 'backup_screen.dart';
 import 'diagnostics_screen.dart';
 import 'files_screen.dart';
 import 'notes_screen.dart';
@@ -63,7 +62,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       Icons.wifi_tethering_outlined,
       Icons.wifi_tethering_rounded,
     ),
-    _Destination('nav.backup', Icons.cloud_outlined, Icons.cloud_rounded),
   ];
 
   @override
@@ -316,31 +314,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (remaining > Duration.zero) await Future<void>.delayed(remaining);
   }
 
-  Future<void> _selectDestination(int index) async {
-    if (index == 4) {
-      await showDialog<void>(
-        context: context,
-        builder: (context) {
-          final theme = Theme.of(context);
-          final l = context.l10n;
-          return AlertDialog(
-            icon: Icon(
-              Icons.cloud_sync_rounded,
-              color: theme.colorScheme.primary,
-            ),
-            title: Text(l.t('home.backupTitle')),
-            content: Text(l.t('home.backupMessage')),
-            actions: [
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: Text(l.t('home.gotIt')),
-              ),
-            ],
-          );
-        },
-      );
-      return;
-    }
+  void _selectDestination(int index) {
     setState(() => _index = index);
   }
 
@@ -390,7 +364,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         FilesScreen(files: _files, network: _network),
         NotesScreen(core: _core),
         DiagnosticsScreen(network: _network, embedded: true),
-        BackupScreen(),
       ];
 
       final l = context.l10n;

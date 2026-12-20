@@ -41,14 +41,6 @@ CREATE TABLE IF NOT EXISTS peers (
     fingerprint TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS backups (
-    id TEXT PRIMARY KEY,
-    created_at INTEGER NOT NULL,
-    size INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    local_checksum TEXT DEFAULT NULL
-);
-
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -64,7 +56,6 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS idx_notes_updated_at ON notes(updated_at);
 CREATE INDEX IF NOT EXISTS idx_file_transfers_status ON file_transfers(status);
 CREATE INDEX IF NOT EXISTS idx_peers_last_seen ON peers(last_seen);
-CREATE INDEX IF NOT EXISTS idx_backups_created_at ON backups(created_at);
 "#;
 
 #[derive(Debug, Serialize, Clone)]
@@ -105,15 +96,6 @@ pub struct FileTransferView {
     pub completed_at: Option<i64>,
     pub local_path: Option<String>,
     pub progress: i64,
-}
-
-#[derive(Debug, Serialize, Clone)]
-pub struct BackupView {
-    pub id: String,
-    pub created_at: i64,
-    pub size: i64,
-    pub status: String,
-    pub local_checksum: Option<String>,
 }
 
 pub fn now_millis() -> i64 {
@@ -170,6 +152,14 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         "INTEGER NOT NULL DEFAULT 0",
     )?;
     add_column_if_missing(conn, "peers", "fingerprint", "TEXT NOT NULL DEFAULT ''")?;
+
+    // Fitur backup Google Drive sudah dihapus; bersihkan sisa data lokalnya.
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_backups_created_at;
+         DROP TABLE IF EXISTS backups;
+         DELETE FROM settings
+         WHERE key = 'backup_recovery_key' OR key GLOB 'gdrive_*';",
+    )?;
     Ok(())
 }
 
@@ -691,85 +681,6 @@ pub fn get_file_transfer_status(conn: &Connection, id: &str) -> Result<String> {
     status.ok_or(DropleError::NotFound)
 }
 
-// ---------------------------------------------------------------------------
-// Backup history
-// ---------------------------------------------------------------------------
-
-pub fn upsert_backup(
-    conn: &Connection,
-    id: &str,
-    created_at: i64,
-    size: i64,
-    status: &str,
-    local_checksum: Option<&str>,
-) -> Result<()> {
-    conn.execute(
-        "INSERT INTO backups (id, created_at, size, status, local_checksum)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(id) DO UPDATE SET
-             created_at = excluded.created_at,
-             size = excluded.size,
-             status = excluded.status,
-             local_checksum = excluded.local_checksum",
-        params![id, created_at, size, status, local_checksum],
-    )?;
-    Ok(())
-}
-
-pub fn update_backup_status(conn: &Connection, id: &str, status: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE backups SET status = ?2 WHERE id = ?1",
-        params![id, status],
-    )?;
-    Ok(())
-}
-
-pub fn list_backups(conn: &Connection) -> Result<Vec<BackupView>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, created_at, size, status, local_checksum
-         FROM backups ORDER BY created_at DESC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(BackupView {
-            id: row.get(0)?,
-            created_at: row.get(1)?,
-            size: row.get(2)?,
-            status: row.get(3)?,
-            local_checksum: row.get(4)?,
-        })
-    })?;
-    let mut backups = Vec::new();
-    for row in rows {
-        backups.push(row?);
-    }
-    Ok(backups)
-}
-
-pub fn get_backup(conn: &Connection, id: &str) -> Result<BackupView> {
-    let view = conn
-        .query_row(
-            "SELECT id, created_at, size, status, local_checksum
-             FROM backups WHERE id = ?1",
-            params![id],
-            |row| {
-                Ok(BackupView {
-                    id: row.get(0)?,
-                    created_at: row.get(1)?,
-                    size: row.get(2)?,
-                    status: row.get(3)?,
-                    local_checksum: row.get(4)?,
-                })
-            },
-        )
-        .optional()?;
-    view.ok_or(DropleError::NotFound)
-}
-
-pub fn delete_backup(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM backups WHERE id = ?1", params![id])?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -877,5 +788,39 @@ mod tests {
         let peers = list_known_peers(&conn).unwrap();
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].id, "peer-a");
+    }
+
+    #[test]
+    fn init_schema_removes_legacy_backup_data() {
+        let conn = conn();
+        conn.execute_batch(
+            "CREATE TABLE backups (id TEXT PRIMARY KEY);
+             INSERT INTO backups (id) VALUES ('backup-1');
+             INSERT INTO settings (key, value) VALUES
+                 ('gdrive_access_token', 'token'),
+                 ('gdrive_refresh_token', 'refresh'),
+                 ('backup_recovery_key', 'key'),
+                 ('theme', 'dark');",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+
+        let backup_tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'backups'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(backup_tables, 0);
+        assert_eq!(get_setting(&conn, "gdrive_access_token").unwrap(), None);
+        assert_eq!(get_setting(&conn, "gdrive_refresh_token").unwrap(), None);
+        assert_eq!(get_setting(&conn, "backup_recovery_key").unwrap(), None);
+        assert_eq!(
+            get_setting(&conn, "theme").unwrap().as_deref(),
+            Some("dark")
+        );
     }
 }

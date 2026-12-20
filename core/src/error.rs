@@ -34,21 +34,6 @@ pub enum DropleError {
 
     #[error("crypto error: {0}")]
     Crypto(String),
-
-    #[error("recovery key is not configured")]
-    RecoveryKeyMissing,
-
-    #[error("google drive is not connected")]
-    DriveNotConnected,
-
-    #[error("authentication failed: {0}")]
-    Auth(String),
-
-    #[error("google drive quota exceeded")]
-    QuotaExceeded,
-
-    #[error("google drive transfer failed: {0}")]
-    DriveTransfer(String),
 }
 
 pub type Result<T> = std::result::Result<T, DropleError>;
@@ -69,11 +54,6 @@ impl DropleError {
             DropleError::PairingNotFound => 16,
             DropleError::Network(_) => 9,
             DropleError::Crypto(_) => 10,
-            DropleError::RecoveryKeyMissing => 11,
-            DropleError::DriveNotConnected => 12,
-            DropleError::Auth(_) => 13,
-            DropleError::QuotaExceeded => 14,
-            DropleError::DriveTransfer(_) => 15,
         }
     }
 
@@ -87,11 +67,6 @@ impl DropleError {
             DropleError::NotConnected | DropleError::Network(_) => "network",
             DropleError::InvalidPairingCode | DropleError::PairingNotFound => "pairing",
             DropleError::Crypto(_) => "crypto",
-            DropleError::RecoveryKeyMissing => "security",
-            DropleError::DriveNotConnected
-            | DropleError::QuotaExceeded
-            | DropleError::DriveTransfer(_) => "google_drive",
-            DropleError::Auth(_) => "authentication",
         }
     }
 }

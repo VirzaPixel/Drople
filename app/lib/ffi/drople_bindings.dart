@@ -82,16 +82,8 @@ typedef _FileStatusNative =
 typedef _FileStatusDart =
     int Function(ffi.Pointer<Utf8>, ffi.Pointer<ffi.Pointer<Utf8>>);
 
-typedef _SetTokenNative =
-    ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, ffi.Int64);
-typedef _SetTokenDart = int Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>, int);
-
 typedef _BoolOutNative = ffi.Int32 Function(ffi.Pointer<ffi.Int32>);
 typedef _BoolOutDart = int Function(ffi.Pointer<ffi.Int32>);
-
-typedef _TwoStringNative =
-    ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>);
-typedef _TwoStringDart = int Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>);
 
 typedef _FavoriteNative = ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Int32);
 typedef _FavoriteDart = int Function(ffi.Pointer<Utf8>, int);
@@ -214,19 +206,6 @@ class DropleBindings {
       return _lib.lookupFunction<_CodeNative, _CodeDart>(symbol)(p);
     } finally {
       malloc.free(p);
-    }
-  }
-
-  bool _boolOut(String symbol) {
-    final out = malloc<ffi.Int32>();
-    try {
-      final rc = _lib.lookupFunction<_BoolOutNative, _BoolOutDart>(symbol)(out);
-      if (rc != 0) {
-        throw StateError('$symbol gagal (kode $rc)');
-      }
-      return out.value == 1;
-    } finally {
-      malloc.free(out);
     }
   }
 
@@ -515,92 +494,6 @@ class DropleBindings {
 
   int fileRejectOffer(String transferId) =>
       _intWithString('drople_file_reject', transferId);
-
-  // -------------------------------------------------------------------------
-  // Google Drive & Backup
-  // -------------------------------------------------------------------------
-
-  void gdriveSetToken(String accessToken, String refreshToken, int expiresAt) {
-    final a = accessToken.toNativeUtf8();
-    final r = refreshToken.toNativeUtf8();
-    try {
-      final rc = _lib.lookupFunction<_SetTokenNative, _SetTokenDart>(
-        'drople_gdrive_set_token',
-      )(a, r, expiresAt);
-      if (rc != 0) {
-        throw StateError('drople_gdrive_set_token gagal (kode $rc)');
-      }
-    } finally {
-      malloc.free(a);
-      malloc.free(r);
-    }
-  }
-
-  void gdriveSetClient(String clientId, String clientSecret) {
-    final c = clientId.toNativeUtf8();
-    final s = clientSecret.toNativeUtf8();
-    try {
-      final rc = _lib.lookupFunction<_TwoStringNative, _TwoStringDart>(
-        'drople_gdrive_set_client',
-      )(c, s);
-      if (rc != 0) {
-        throw StateError('drople_gdrive_set_client gagal (kode $rc)');
-      }
-    } finally {
-      malloc.free(c);
-      malloc.free(s);
-    }
-  }
-
-  String gdriveClientId() => _stringOut('drople_gdrive_client_id');
-
-  bool gdriveHasClientSecret() => _boolOut('drople_gdrive_has_client_secret');
-
-  void gdriveExchangeCode(String code, String verifier, String redirectUri) {
-    final c = code.toNativeUtf8();
-    final v = verifier.toNativeUtf8();
-    final r = redirectUri.toNativeUtf8();
-    try {
-      final rc = _lib.lookupFunction<_UpdateNative, _UpdateDart>(
-        'drople_gdrive_exchange_code',
-      )(c, v, r);
-      if (rc != 0) {
-        throw StateError('drople_gdrive_exchange_code gagal (kode $rc)');
-      }
-    } finally {
-      malloc.free(c);
-      malloc.free(v);
-      malloc.free(r);
-    }
-  }
-
-  bool gdriveIsConnected() => _boolOut('drople_gdrive_is_connected');
-
-  String gdriveBackup() => _stringOut('drople_gdrive_backup');
-
-  String gdriveBackupListJson() => _stringOut('drople_gdrive_backup_list');
-
-  void gdriveRestore(String backupId) =>
-      _callWithString('drople_gdrive_restore', backupId);
-
-  void gdriveDelete(String backupId) =>
-      _callWithString('drople_gdrive_delete', backupId);
-
-  void gdriveDisconnect() {
-    final rc = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
-      'drople_gdrive_disconnect',
-    )();
-    if (rc != 0) {
-      throw StateError('drople_gdrive_disconnect gagal (kode $rc)');
-    }
-  }
-
-  String backupRecoveryKey() => _stringOut('drople_backup_recovery_key');
-
-  void backupSetRecoveryKey(String mnemonic) =>
-      _callWithString('drople_backup_set_recovery_key', mnemonic);
-
-  bool backupIsConfigured() => _boolOut('drople_backup_is_configured');
 
   String userGetName() => _stringOut('drople_user_get_name');
 

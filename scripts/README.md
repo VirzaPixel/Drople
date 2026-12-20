@@ -12,6 +12,18 @@ Cukup ingat **dua perintah**:
 
 Urutan build sudah otomatis di dalam masing-masing skrip.
 
+## Bersih-bersih cache
+
+Setelah build/test berat atau selesai perubahan, jalankan:
+
+```bash
+./scripts/clean-cache.sh
+```
+
+Skrip ini menghapus cache/intermediate build-test (termasuk `core/target`,
+`app/.dart_tool`, dan isi `app/build` selain installer final) tanpa menghapus
+source, dependency, atau deliverable final. Aturan lengkapnya ada di `AGENTS.md`.
+
 ## Versi otomatis
 
 Saat skrip dijalankan, versi sebelumnya (dari `app/pubspec.yaml`) ditampilkan lalu Anda ditanya mau pakai versi itu atau menaikkannya:

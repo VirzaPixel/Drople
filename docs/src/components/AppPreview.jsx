@@ -264,9 +264,9 @@ export default function AppPreview({ copy }) {
   const fileTabs = FILE_TAB_IDS.map((id) => ({ id, label: copy.files.tabs[id] }));
   const transfers = [
     {
-      id: 'backup',
-      name: 'backup-notes.drpl',
-      meta: copy.files.backupMeta,
+      id: 'presentation',
+      name: 'presentation.pdf',
+      meta: copy.files.workstationMeta,
       direction: 'out',
       status: 'active',
       size: '64 KiB / 96 KiB',

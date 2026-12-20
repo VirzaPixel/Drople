@@ -1,6 +1,6 @@
 # Drople — Offline-First Activity & P2P Manager
 
-Drople adalah aplikasi pengelola catatan dan transfer file multi-platform (Android, Linux, Windows, macOS) berbasis **offline-first**. Catatan bersifat lokal dan independen di setiap perangkat, sedangkan transfer file dilakukan langsung antar-perangkat (**Peer-to-Peer**) tanpa server cloud terpusat. Tersedia opsi backup terenkripsi end-to-end (E2EE) ke Google Drive milik pengguna.
+Drople adalah aplikasi pengelola catatan dan transfer file multi-platform (Android, Linux, Windows, macOS) berbasis **offline-first**. Catatan bersifat lokal dan independen di setiap perangkat, sedangkan transfer file dilakukan langsung antar-perangkat (**Peer-to-Peer**) tanpa server cloud terpusat.
 
 ![P2P Architecture](P2P.jpg)
 
@@ -19,11 +19,7 @@ Drople adalah aplikasi pengelola catatan dan transfer file multi-platform (Andro
 - **Catatan Lokal per Perangkat:** Catatan disimpan mandiri di SQLite setiap perangkat tanpa sinkronisasi catatan antar-peer.
 - **Editor WYSIWYG Ringan:** Format tebal, miring, kode, judul, daftar, checklist, dan kutipan langsung terlihat saat menulis.
 - **Transfer File P2P:** Pengiriman file terpecah dalam potongan 64 KiB dengan validasi hash SHA-256 tiap potongan dan verifikasi akhir.
-- **End-to-End Encryption (E2EE):**
-  - Komunikasi P2P dienkripsi via Noise Protocol (libp2p).
-  - Snapshot backup dienkripsi di perangkat menggunakan **XChaCha20-Poly1305** dan kunci turunan **Argon2id** dari 12 kata mnemonic recovery key.
-- **Zero-Knowledge Cloud Backup:** Unggah snapshot biner (`DRPL1`) langsung ke `appDataFolder` tersembunyi di akun Google Drive pribadi pengguna. Google tidak dapat membaca isi catatan.
-- **Login Google Drive Langsung:** OAuth 2.0 lewat browser sistem dengan loopback + PKCE; kredensial OAuth client cukup diatur sekali dari aplikasi.
+- **End-to-End Encryption (E2EE):** Komunikasi P2P dienkripsi via Noise Protocol (libp2p).
 
 ---
 
@@ -31,21 +27,20 @@ Drople adalah aplikasi pengelola catatan dan transfer file multi-platform (Andro
 
 ```
 drople/
-├── core/                  # Rust Core Engine (P2P, SQLite, Kripto, Backup, FFI)
+├── core/                  # Rust Core Engine (P2P, SQLite, Kripto, FFI)
 │   ├── Cargo.toml
 │   └── src/
-│       ├── backup/        # Google Drive v3 REST & snapshot biner
-│       ├── crypto/        # XChaCha20-Poly1305, Argon2id, SHA-256
+│       ├── crypto/        # XChaCha20-Poly1305 & SHA-256
 │       ├── db.rs          # Schema SQLite, CRUD, migrasi kolom
 │       ├── ffi.rs         # Antarmuka C FFI untuk Flutter
 │       ├── file/          # Chunking & transfer manager
 │       ├── net/           # libp2p node, mDNS, relay, wire protocol
-│       └── sync/          # CRDT merge untuk snapshot backup
+│       └── sync/          # CRDT merge untuk catatan
 ├── app/                   # Flutter App (UI & Platform Integration)
 │   ├── lib/
 │   │   ├── ffi/           # Low-level Dart FFI bindings
-│   │   ├── models/        # Data model (Note, Peer, FileTransfer, Backup)
-│   │   ├── screens/       # Notes, Perangkat, Files, Backup/Cloud
+│   │   ├── models/        # Data model (Note, Peer, FileTransfer)
+│   │   ├── screens/       # Notes, Perangkat, Files
 │   │   ├── services/      # Service wrapper tingkat tinggi
 │   │   └── widgets/       # Komponen UI bersama
 │   └── native/            # Binary libdrople_core hasil kompilasi
