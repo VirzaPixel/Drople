@@ -238,6 +238,10 @@ class L10n {
     ),
     'personalChat.copyText': ('Salin teks', 'Copy text'),
     'personalChat.copied': ('Teks disalin', 'Text copied'),
+    'personalChat.edit': ('Edit pesan', 'Edit message'),
+    'personalChat.editTitle': ('Edit catatan', 'Edit note'),
+    'personalChat.saveEdit': ('Simpan perubahan', 'Save changes'),
+    'personalChat.edited': ('Pesan diperbarui', 'Message updated'),
     'personalChat.search': ('Cari pesan', 'Search messages'),
     'personalChat.searchHint': (
       'Cari chat atau nama file...',

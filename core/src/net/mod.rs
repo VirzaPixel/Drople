@@ -1,4 +1,5 @@
 mod beacon;
+mod discovery;
 pub mod identity;
 pub mod node;
 pub mod pairing;

@@ -192,6 +192,16 @@ class PersonalChat {
     await _writeAllMessages(updated);
   }
 
+  static Future<void> editMessage(String id, String text) async {
+    final messages = await _readAllMessages();
+    final updated = messages
+        .map((message) => message.id == id
+            ? message.copyWith(text: text.trim())
+            : message)
+        .toList();
+    await _writeAllMessages(updated);
+  }
+
   static Future<void> restoreMessage(String id) async {
     final messages = await _readAllMessages();
     final updated = messages
@@ -259,12 +269,13 @@ class PersonalChatMessage {
   final bool pinned;
 
   PersonalChatMessage copyWith({
+    String? text,
     int? deletedAt,
     bool clearDeletedAt = false,
     bool? pinned,
   }) => PersonalChatMessage(
     id: id,
-    text: text,
+    text: text ?? this.text,
     createdAt: createdAt,
     attachmentName: attachmentName,
     deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),

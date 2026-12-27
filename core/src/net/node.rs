@@ -183,6 +183,12 @@ enum NetworkCommand {
         peer_id: String,
         name: String,
     },
+    DiscoveredPeer {
+        peer_id: String,
+        name: String,
+        platform: String,
+        addrs: Vec<String>,
+    },
     SetAdbTarget {
         enabled: bool,
         port: u16,
@@ -732,7 +738,11 @@ async fn run(
     }
 
     let beacon_tx = cmd_tx.clone();
-    let _beacon = {
+    let _beacon = if cfg!(target_os = "windows") {
+        // Di Windows, daemon mDNS tambahan sering bentrok dengan libp2p mDNS.
+        // Nama perangkat tetap dibawa oleh discovery UDP di bawah.
+        None
+    } else {
         let local_peer_id = shared
             .lock()
             .map(|state| state.local_peer_id.clone())
@@ -740,6 +750,42 @@ async fn run(
         crate::net::beacon::start(&local_peer_id, &device_name, move |peer_id, name| {
             let _ = beacon_tx.send_blocking(NetworkCommand::DiscoveredName { peer_id, name });
         })
+    };
+
+    // Discovery cadangan lintas platform (terutama Windows): UDP broadcast
+    // membawa peer_id, nama, platform, dan listen address.
+    let _discovery = {
+        let local_peer_id = shared
+            .lock()
+            .map(|state| state.local_peer_id.clone())
+            .unwrap_or_default();
+        let listen_shared = Arc::clone(&shared);
+        let discovery_tx = cmd_tx.clone();
+        crate::net::discovery::start(
+            local_peer_id,
+            device_name.clone(),
+            move || {
+                listen_shared
+                    .lock()
+                    .map(|state| {
+                        state
+                            .listen_addrs
+                            .iter()
+                            .filter(|addr| !addr.contains("/ip4/0.0.0.0/"))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            },
+            move |announcement| {
+                let _ = discovery_tx.send_blocking(NetworkCommand::DiscoveredPeer {
+                    peer_id: announcement.peer_id,
+                    name: announcement.name,
+                    platform: announcement.platform,
+                    addrs: announcement.addrs,
+                });
+            },
+        )
     };
 
     let mut wire = WireState::default();
@@ -1016,6 +1062,64 @@ async fn run(
                                     None,
                                     Some(true),
                                 );
+                            }
+                        }
+                    }
+                    Ok(NetworkCommand::DiscoveredPeer {
+                        peer_id,
+                        name,
+                        platform,
+                        addrs,
+                    }) => {
+                        if let Ok(peer) = peer_id.parse::<PeerId>() {
+                            if peer != *swarm.local_peer_id()
+                                && !wire.manually_disconnected.contains(&peer)
+                            {
+                                let addr_list: Vec<Multiaddr> = addrs
+                                    .iter()
+                                    .filter_map(|addr| addr.parse::<Multiaddr>().ok())
+                                    .collect();
+                                let rejected = shared
+                                    .lock()
+                                    .map(|state| state.rejected_peers.contains(&peer_id))
+                                    .unwrap_or(false);
+                                upsert_peer(
+                                    &shared,
+                                    &db_conn,
+                                    &peer,
+                                    Some(&name),
+                                    &addr_list,
+                                    None,
+                                    None,
+                                    Some(&platform),
+                                    Some(true),
+                                );
+                                if !rejected
+                                    && !swarm.is_connected(&peer)
+                                    && !wire.dialing.contains_key(&peer)
+                                {
+                                    let full_addrs: Vec<String> = addr_list
+                                        .iter()
+                                        .map(|addr| {
+                                            let mut full = addr.clone();
+                                            if !full
+                                                .iter()
+                                                .any(|p| matches!(p, Protocol::P2p(_)))
+                                            {
+                                                full.push(Protocol::P2p(peer));
+                                            }
+                                            full.to_string()
+                                        })
+                                        .collect();
+                                    dial_peer_tracked(
+                                        &mut swarm,
+                                        &mut wire,
+                                        peer,
+                                        &full_addrs,
+                                        relay_addr.as_ref(),
+                                        false,
+                                    );
+                                }
                             }
                         }
                     }

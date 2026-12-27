@@ -191,11 +191,15 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
 
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty) {
+      _messageFocus.requestFocus();
+      return;
+    }
     _messageController.clear();
     await PersonalChat.addMessage(text);
     await _load();
     _scrollToBottom();
+    if (mounted) _messageFocus.requestFocus();
   }
 
   KeyEventResult _onMessageKey(FocusNode node, KeyEvent event) {
@@ -267,6 +271,15 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
               ),
             if (message.deletedAt == null)
               ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: Text(l.t('personalChat.edit')),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _editMessage(message);
+                },
+              ),
+            if (message.deletedAt == null)
+              ListTile(
                 leading: Icon(
                   message.pinned
                       ? Icons.push_pin_outlined
@@ -303,6 +316,47 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _editMessage(PersonalChatMessage message) async {
+    _dismissKeyboard();
+    final l = context.l10n;
+    var editedText = message.text;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(l.t('personalChat.editTitle')),
+        content: TextFormField(
+          initialValue: message.text,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 8,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          onChanged: (value) => editedText = value,
+          decoration: InputDecoration(
+            hintText: l.t('personalChat.messageHint'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(l.t('personalChat.cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(l.t('personalChat.saveEdit')),
+          ),
+        ],
+      ),
+    );
+    final text = editedText.trim();
+    if (saved != true) return;
+    if (text.isEmpty && message.attachmentName == null) return;
+    await PersonalChat.editMessage(message.id, text);
+    await _load();
+    if (!mounted) return;
+    _toast(l.t('personalChat.edited'));
   }
 
   Future<void> _deleteMessage(PersonalChatMessage message) async {
@@ -1116,9 +1170,8 @@ class _PersonalChatScreenState extends State<PersonalChatScreen> {
                   focusNode: _messageFocus,
                   minLines: 1,
                   maxLines: 5,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _sendMessage(),
-                  onTapOutside: (_) => _dismissKeyboard(),
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
                   decoration: InputDecoration(
                     hintText: l.t('personalChat.messageHint'),
                     filled: true,
