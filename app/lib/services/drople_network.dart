@@ -136,9 +136,14 @@ class DropleNetwork {
 
   List<PeerEntry> listPeers() {
     final data = jsonDecode(_bindings.peersListJson()) as List<dynamic>;
-    return data
-        .map((e) => PeerEntry.fromJson(e as Map<String, dynamic>))
-        .toList();
+    final localId = _bindings.localPeerId();
+    final unique = <String, PeerEntry>{};
+    for (final item in data) {
+      final peer = PeerEntry.fromJson(item as Map<String, dynamic>);
+      if (peer.id.isEmpty || peer.id == localId) continue;
+      unique.putIfAbsent(peer.id, () => peer);
+    }
+    return unique.values.toList();
   }
 
   Future<String> startPairing() async => _bindings.pairingStart();

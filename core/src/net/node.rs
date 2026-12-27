@@ -1631,7 +1631,6 @@ pub(crate) fn dedupe_peers(peers: &mut BTreeMap<String, PeerEntry>) -> Vec<Strin
                     && !entry.connected
                     && !entry.paired
                     && !entry.connecting
-                    && entry.fingerprint.trim() != keeper.fingerprint.trim()
                     && platforms_compatible(&entry.platform, &keeper.platform)
                     && names_related(&normalize_peer_name(&entry.name), &keeper_name)
                     && (entry.addresses.is_empty() || entry.last_seen < keeper.last_seen)
@@ -4428,6 +4427,33 @@ mod tests {
         assert_eq!(kept.name, "Budi · Samsung Galaxy A52");
         assert!(kept.verified);
         assert!(kept.addresses.contains(&"/ip4/10.0.0.2/tcp/3".to_string()));
+    }
+
+    #[test]
+    fn dedupe_merges_stale_identity_when_fingerprints_are_empty() {
+        let now = now_millis();
+        let mut peers = BTreeMap::new();
+        let mut stale = test_peer("old-identity", "Budi · Samsung Galaxy A52");
+        stale.platform = "android".into();
+        stale.verified = false;
+        stale.last_seen = now - 60_000;
+
+        let mut live = test_peer("new-identity", "Samsung Galaxy A52");
+        live.platform = "android".into();
+        live.verified = true;
+        live.addresses = vec!["/ip4/10.0.0.2/tcp/3".into()];
+        live.last_seen = now;
+
+        peers.insert(stale.id.clone(), stale);
+        peers.insert(live.id.clone(), live);
+
+        let removed = dedupe_peers(&mut peers);
+
+        assert_eq!(peers.len(), 1);
+        assert_eq!(removed, vec!["old-identity".to_string()]);
+        let kept = peers.get("new-identity").expect("keeper");
+        assert_eq!(kept.name, "Budi · Samsung Galaxy A52");
+        assert!(kept.verified);
     }
 
     #[test]

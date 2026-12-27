@@ -122,12 +122,14 @@ fn guard_snapshot_peers() -> Result<String> {
     let now = db::now_millis();
     let peers = match guard.as_ref() {
         Some(handle) => {
-            let mut peers: BTreeMap<String, node::PeerEntry> = handle
-                .snapshot()
+            let snapshot = handle.snapshot();
+            let local_id = snapshot.local_peer_id;
+            let mut peers: BTreeMap<String, node::PeerEntry> = snapshot
                 .peers
                 .into_iter()
-                .filter(|(_, p)| {
-                    p.verified
+                .filter(|(id, p)| {
+                    id != &local_id
+                        && p.verified
                         && (p.connected
                             || p.paired
                             || p.connecting
