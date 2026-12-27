@@ -32,7 +32,23 @@ find "$JNI_DIR" -name "libif_watch*.so" -delete 2>/dev/null || true
 
 echo "[2/2] Build APK..."
 cd "$ROOT/app"
-flutter build apk --release
+# Maven Central / Gradle Plugin Portal kadang membalas HTTP 429 (rate limit)
+# saat CI, jadi beri jeda dan coba ulang beberapa kali sebelum menyerah.
+attempt=1
+max_attempts=4
+while true; do
+  if flutter build apk --release; then
+    break
+  fi
+  if [ "$attempt" -ge "$max_attempts" ]; then
+    echo "ERROR: Build APK gagal setelah $max_attempts percobaan." >&2
+    exit 1
+  fi
+  delay=$((attempt * 30))
+  echo "Build APK gagal (percobaan $attempt/$max_attempts); mencoba lagi dalam ${delay}s..." >&2
+  sleep "$delay"
+  attempt=$((attempt + 1))
+done
 mkdir -p build
 if [ -f build/app/outputs/flutter-apk/Drople.apk ]; then
   cp build/app/outputs/flutter-apk/Drople.apk build/Drople.apk
